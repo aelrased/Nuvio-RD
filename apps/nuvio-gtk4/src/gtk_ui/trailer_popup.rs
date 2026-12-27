@@ -71,6 +71,7 @@ pub struct TrailerPopup {
     lib: Rc<RefCell<Option<PathBuf>>>,
     handle_ptr: Rc<RefCell<Option<*mut c_void>>>,
     needs_render: Arc<AtomicBool>,
+    render_tx: tokio::sync::mpsc::UnboundedSender<()>,
     snapshots: Rc<RefCell<Option<mpsc::Receiver<PlayerSnapshot>>>>,
     loading_box: GtkBox,
     spinner: Spinner,
@@ -104,6 +105,7 @@ impl TrailerPopup {
         let lib: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
         let handle_ptr: Rc<RefCell<Option<*mut c_void>>> = Rc::new(RefCell::new(None));
         let needs_render = Arc::new(AtomicBool::new(false));
+        let (render_tx, mut render_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         let snapshots: Rc<RefCell<Option<mpsc::Receiver<PlayerSnapshot>>>> =
             Rc::new(RefCell::new(None));
 
@@ -277,6 +279,7 @@ impl TrailerPopup {
             lib,
             handle_ptr,
             needs_render,
+            render_tx,
             snapshots,
             loading_box,
             spinner,
@@ -348,13 +351,19 @@ impl TrailerPopup {
             });
         }
         {
+            // Frame pump: woken by mpv's update callback through `render_tx`, no 16 ms polling.
             let needs_render = popup.needs_render.clone();
-            let area = popup.area.clone();
-            glib::timeout_add_local(Duration::from_millis(16), move || {
-                if needs_render.swap(false, Ordering::AcqRel) && area.is_realized() {
-                    area.queue_render();
+            let area_weak = popup.area.downgrade();
+            glib::spawn_future_local(async move {
+                while render_rx.recv().await.is_some() {
+                    if needs_render.swap(false, Ordering::AcqRel) {
+                        match area_weak.upgrade() {
+                            Some(area) if area.is_realized() => area.queue_render(),
+                            Some(_) => {}
+                            None => break,
+                        }
+                    }
                 }
-                glib::ControlFlow::Continue
             });
         }
         // Snapshot poll.
@@ -689,7 +698,12 @@ impl TrailerPopup {
         match MpvGlContext::new(&pending.lib, pending.handle, gl_loader::get_proc_address) {
             Ok(mut context) => {
                 let flag = self.needs_render.clone();
-                context.set_update_callback(move || flag.store(true, Ordering::Release));
+                let tx = self.render_tx.clone();
+                context.set_update_callback(move || {
+                    if !flag.swap(true, Ordering::AcqRel) {
+                        let _ = tx.send(());
+                    }
+                });
                 *self.gl_ctx.borrow_mut() = Some(context);
                 area.queue_render();
                 if let Some(on_ready) = pending.on_ready.take() {

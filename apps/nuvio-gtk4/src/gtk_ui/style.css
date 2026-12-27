@@ -14,6 +14,11 @@ window, .app-root {
     background-color: #0d0e12;
 }
 
+/* Launch intro (animated Nuvio logo) shown above everything before the first screen. */
+.launch-screen {
+    background-color: #0d0d0d;
+}
+
 .screen-title {
     font-size: 26px;
     font-weight: 700;
@@ -844,6 +849,12 @@ window.streams-window {
 .chip.active {
     background-color: rgba(61, 123, 253, 0.18);
     border-color: #3d7bfd;
+}
+
+.chip.refresh-chip {
+    padding: 6px 10px;
+    min-width: 0;
+    min-height: 0;
 }
 
 .stream-name {

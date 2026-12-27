@@ -218,10 +218,13 @@ pub struct PlayerSettings {
     pub auto_play_regex: String,
     /// `streamAutoPlayTimeoutSeconds`, snapped to `STREAM_AUTO_PLAY_TIMEOUT_VALUES`.
     pub auto_play_timeout_seconds: i64,
-    /// VyseTV's `sources.userOnly`: hide the built-in sources (Knaben, Easynews) so only the
+    /// VyseTV's `sources.userOnly`: hide the built-in Easynews and IPTV sources so only the
     /// addons, plugins and Usenet the user added run. Default false.
     #[serde(default)]
     pub user_sources_only: bool,
+    /// Astra only: search saved Xtream portals' movie/series catalogs from the Sources window.
+    /// Default true; "user sources only" hides them regardless.
+    pub iptv_sources_enabled: bool,
 
     // ---- Next episode, chapters, hold-to-speed, content warnings ----
     pub auto_play_next_episode_enabled: bool,
@@ -317,6 +320,7 @@ impl Default for PlayerSettings {
             auto_play_regex: String::new(),
             auto_play_timeout_seconds: 3,
             user_sources_only: false,
+            iptv_sources_enabled: true,
 
             auto_play_next_episode_enabled: false,
             auto_play_next_episode_fallback_enabled: true,
@@ -1028,6 +1032,7 @@ impl LegacyStore {
             auto_play_timeout_seconds: int("stream_auto_play_timeout_seconds")
                 .unwrap_or(d.auto_play_timeout_seconds),
             user_sources_only: boolean("user_sources_only").unwrap_or(d.user_sources_only),
+            iptv_sources_enabled: d.iptv_sources_enabled,
 
             auto_play_next_episode_enabled: boolean("stream_auto_play_next_episode_enabled")
                 .unwrap_or(d.auto_play_next_episode_enabled),
@@ -1205,6 +1210,7 @@ mod tests {
         );
         assert!(p.chapter_title_enabled && p.hold_to_speed_enabled && p.show_parental_guide);
         assert!(!p.user_sources_only);
+        assert!(p.iptv_sources_enabled);
         assert_eq!(p.hold_to_speed_value, 2.0);
         assert_eq!(
             (

@@ -57,6 +57,12 @@ fn title(line: &str) -> String {
 
 /// Parses an M3U / M3U8 playlist (extended or plain).
 pub fn parse(text: &str) -> Vec<Entry> {
+    parse_with_limit(text, MAX_CHANNELS)
+}
+
+/// Parses up to `limit` entries. VOD searches read huge free-IPTV lists (tens of thousands of
+/// live and movie lines) and need a higher cap than the Live TV channel list.
+pub fn parse_with_limit(text: &str, limit: usize) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut pending: Option<Entry> = None;
     let mut headers: Vec<(String, String)> = Vec::new();
@@ -139,7 +145,7 @@ pub fn parse(text: &str) -> Vec<Entry> {
         entry.group = entry.group.or_else(|| group_line.take());
         entry.headers = std::mem::take(&mut headers);
         out.push(entry);
-        if out.len() >= MAX_CHANNELS {
+        if out.len() >= limit {
             break;
         }
     }

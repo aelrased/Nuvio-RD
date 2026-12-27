@@ -2036,7 +2036,7 @@ pub async fn enrich(
             Some(id) => id,
             None => {
                 // Custom addon ids (e.g. Tarboosh): still resolve the original title by name so
-                // Usenet/Easynews/Knaben search the release spelling instead of the translation.
+                // Usenet/Easynews search the release spelling instead of the translation.
                 if let Some(original) = original_title_for(client, access, meta).await {
                     meta.original_name = Some(original);
                 }
@@ -2686,6 +2686,7 @@ mod tests {
             content_type: "movie".into(),
             name: "Addon title".into(),
             original_name: None,
+            imdb_id: None,
             poster: Some("old-poster".into()),
             background: Some("old-background".into()),
             logo: None,

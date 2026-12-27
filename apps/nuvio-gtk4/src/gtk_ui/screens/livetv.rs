@@ -91,6 +91,7 @@ impl LiveTvScreen {
         root.set_direction(crate::gtk_ui::i18n::text_direction());
 
         let header = GtkBox::new(Orientation::Horizontal, 10);
+        header.set_direction(crate::gtk_ui::i18n::text_direction());
         header.set_margin_top(20);
         header.set_margin_start(32);
         header.set_margin_end(32);
@@ -120,6 +121,7 @@ impl LiveTvScreen {
         header.append(&add_m3u);
         header.append(&search);
         let title_box = GtkBox::new(Orientation::Vertical, 0);
+        title_box.set_direction(crate::gtk_ui::i18n::text_direction());
         title_box.set_width_request(210);
         title_box.append(&heading);
         title_box.append(&portal_meta);
@@ -207,6 +209,7 @@ impl LiveTvScreen {
         sort_popover.add_css_class("player-popover");
         sort_popover.set_parent(&sort_btn);
         let sort_box = GtkBox::new(Orientation::Vertical, 2);
+        sort_box.set_direction(crate::gtk_ui::i18n::text_direction());
         let mut sort_buttons = Vec::new();
         for label in [t("ترتيب البوابة"), t("أ إلى ي"), t("ي إلى أ")] {
             let button = Button::with_label(&label);
@@ -569,6 +572,11 @@ impl LiveTvScreen {
         self.set_section(section);
     }
 
+    /// The section tab currently selected (restored across a language rebuild).
+    pub fn current_section(&self) -> Section {
+        *self.section.borrow()
+    }
+
     pub fn open_matches(self: &Rc<Self>) {
         self.toggle_matches();
     }
@@ -594,9 +602,9 @@ impl LiveTvScreen {
             .and_then(|root| root.downcast::<gtk4::Window>().ok())
         {
             if expanded {
-                window.fullscreen();
+                crate::gtk_ui::util::enter_fullscreen(&window);
             } else {
-                window.unfullscreen();
+                crate::gtk_ui::util::leave_fullscreen(&window);
             }
         }
     }
@@ -1044,6 +1052,8 @@ impl LiveTvScreen {
     }
 
     /// Extracts Xtream credentials from M3U stream URLs so Movies/Series work automatically.
+    /// `infer_from_url` requires a real `/live/<user>/<pass>/<id>` path, so built-in fallback
+    /// HLS feeds never turn into portals.
     fn infer_and_save_portals(self: &Rc<Self>) {
         let mut portals = self.portals.borrow().clone();
         for channel in self.channels.borrow().iter() {

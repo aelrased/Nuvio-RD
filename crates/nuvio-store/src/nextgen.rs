@@ -785,6 +785,48 @@ mod tests {
     }
 
     #[test]
+    fn app_language_is_stored_independently_per_profile() {
+        let store = AppStore::open(temp("app-language")).unwrap();
+        store
+            .update_profile_settings(1, |settings| {
+                settings.player.app_language = Some("ar".into());
+            })
+            .unwrap();
+        store
+            .update_profile_settings(2, |settings| {
+                settings.player.app_language = Some("fr".into());
+            })
+            .unwrap();
+        assert_eq!(
+            store.profile_settings(1).unwrap().player.app_language.as_deref(),
+            Some("ar")
+        );
+        assert_eq!(
+            store.profile_settings(2).unwrap().player.app_language.as_deref(),
+            Some("fr")
+        );
+        // Changing one profile's language must leave the other profile intact.
+        store
+            .update_profile_settings(2, |settings| {
+                settings.player.app_language = Some("de".into());
+            })
+            .unwrap();
+        assert_eq!(
+            store.profile_settings(1).unwrap().player.app_language.as_deref(),
+            Some("ar")
+        );
+        let reopened = AppStore::open(store.dir().to_path_buf()).unwrap();
+        assert_eq!(
+            reopened.profile_settings(2).unwrap().player.app_language.as_deref(),
+            Some("de")
+        );
+        assert_eq!(
+            reopened.profile_settings(1).unwrap().player.app_language.as_deref(),
+            Some("ar")
+        );
+    }
+
+    #[test]
     fn discover_selection_is_per_profile_and_keeps_the_last_choice() {
         let store = AppStore::open(temp("discover")).unwrap();
         assert!(store.discover_selection().unwrap().is_empty(), "nothing chosen yet");

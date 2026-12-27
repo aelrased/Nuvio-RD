@@ -4,7 +4,7 @@ use crate::gl_loader;
 use crate::gtk_ui::i18n::t;
 use crate::gtk_ui::player_menus::{
     EnhanceCallbacks, EnhanceCommand, EnhanceMenu, PartyCallbacks, PartyPanel, PartyPanelView,
-    SubtitleCallbacks, SubtitleChoice, SubtitleMenu,
+    SubtitleCallbacks, SubtitleChoice, SubtitleMenu, SubtitleMenuState,
 };
 use glow::HasContext;
 use gtk4::prelude::*;
@@ -29,6 +29,24 @@ struct PendingAttach {
     lib: PathBuf,
     handle: *mut c_void,
     on_ready: Box<dyn FnOnce()>,
+}
+
+/// Everything the player chrome shows, carried from the old widget tree to the new one when the
+/// interface language changes. The mpv session itself lives in `GtkApp::session` and is untouched.
+pub struct PlayerUiState {
+    title: String,
+    snapshot: PlayerSnapshot,
+    p2p_line: Option<String>,
+    sync_running: bool,
+    sync_progress: f64,
+    skip_segments: Vec<Segment>,
+    auto_skip: Vec<Kind>,
+    last_auto_skip: f64,
+    next_label: String,
+    next_action: Option<Rc<dyn Fn()>>,
+    next_autoplay: bool,
+    next_fired: bool,
+    subtitle_menu: SubtitleMenuState,
 }
 
 #[derive(Clone)]
@@ -78,7 +96,9 @@ pub struct FullPlayerWidget {
     seeking: Rc<Cell<bool>>,
     is_muted: Rc<Cell<bool>>,
     needs_render: Arc<AtomicBool>,
+    render_tx: tokio::sync::mpsc::UnboundedSender<()>,
     diag_pixels: Rc<Cell<bool>>,
+    disposed: Rc<Cell<bool>>,
     on_command: Rc<dyn Fn(PlayerCommand)>,
     on_close: Rc<dyn Fn()>,
 }
@@ -118,7 +138,9 @@ impl FullPlayerWidget {
         let seeking = Rc::new(Cell::new(false));
         let is_muted = Rc::new(Cell::new(false));
         let needs_render = Arc::new(AtomicBool::new(false));
+        let (render_tx, mut render_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         let diag_pixels = Rc::new(Cell::new(false));
+        let disposed = Rc::new(Cell::new(false));
         let syncing = Rc::new(Cell::new(false));
         let skip_target: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
         let skip_segments: Rc<RefCell<Vec<Segment>>> = Rc::new(RefCell::new(Vec::new()));
@@ -151,12 +173,13 @@ impl FullPlayerWidget {
             let gl = gl.clone();
             let pending = pending.clone();
             let needs_render = needs_render.clone();
+            let render_tx = render_tx.clone();
             let error_label = error_label.clone();
             gl_area.connect_realize(move |area| {
                 let Some(pending) = pending.borrow_mut().take() else {
                     return;
                 };
-                attach_now(area, &gl, &gl_ctx, &needs_render, &error_label, pending);
+                attach_now(area, &gl, &gl_ctx, &needs_render, &render_tx, &error_label, pending);
             });
         }
         {
@@ -195,13 +218,20 @@ impl FullPlayerWidget {
             });
         }
         {
+            // Frame pump: mpv's update callback wakes this future through `render_tx`; the GTK
+            // thread stays idle until there is a new frame instead of polling every 16 ms.
             let needs_render = needs_render.clone();
-            let gl_area = gl_area.clone();
-            glib::timeout_add_local(Duration::from_millis(16), move || {
-                if needs_render.swap(false, Ordering::AcqRel) && gl_area.is_realized() {
-                    gl_area.queue_render();
+            let area_weak = gl_area.downgrade();
+            glib::spawn_future_local(async move {
+                while render_rx.recv().await.is_some() {
+                    if needs_render.swap(false, Ordering::AcqRel) {
+                        match area_weak.upgrade() {
+                            Some(area) if area.is_realized() => area.queue_render(),
+                            Some(_) => {}
+                            None => break,
+                        }
+                    }
                 }
-                glib::ControlFlow::Continue
             });
         }
 
@@ -241,6 +271,8 @@ impl FullPlayerWidget {
         }
 
         let root = Overlay::new();
+        // The player chrome keeps the same LTR direction in every language, including Arabic.
+        root.set_direction(gtk4::TextDirection::Ltr);
         root.add_css_class("player-container");
         root.set_child(Some(&gl_area));
         root.add_overlay(&next_btn);
@@ -632,11 +664,7 @@ impl FullPlayerWidget {
             fs_btn.connect_clicked(move |_| {
                 if let Some(window) = root_fs.root().and_then(|r| r.downcast::<gtk4::Window>().ok())
                 {
-                    if window.is_fullscreen() {
-                        window.unfullscreen();
-                    } else {
-                        window.fullscreen();
-                    }
+                    crate::gtk_ui::util::toggle_fullscreen(&window);
                 }
             });
         }
@@ -871,18 +899,14 @@ impl FullPlayerWidget {
                         if let Some(window) =
                             root_key.root().and_then(|r| r.downcast::<gtk4::Window>().ok())
                         {
-                            if window.is_fullscreen() {
-                                window.unfullscreen();
-                            } else {
-                                window.fullscreen();
-                            }
+                            crate::gtk_ui::util::toggle_fullscreen(&window);
                         }
                         glib::Propagation::Stop
                     }
                     gdk4::Key::Escape => {
                         let window = root_key.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
                         if let Some(window) = window.filter(|window| window.is_fullscreen()) {
-                            window.unfullscreen();
+                            crate::gtk_ui::util::leave_fullscreen(&window);
                         } else {
                             close();
                         }
@@ -967,7 +991,9 @@ impl FullPlayerWidget {
             seeking,
             is_muted,
             needs_render,
+            render_tx,
             diag_pixels,
+            disposed,
             on_command,
             on_close,
         };
@@ -976,6 +1002,9 @@ impl FullPlayerWidget {
         {
             let this = widget.clone();
             glib::timeout_add_local(Duration::from_millis(100), move || {
+                if this.disposed.get() {
+                    return glib::ControlFlow::Break;
+                }
                 let mut latest = None;
                 if let Some(receiver) = this.snapshots.borrow().as_ref() {
                     while let Ok(snapshot) = receiver.try_recv() {
@@ -994,6 +1023,54 @@ impl FullPlayerWidget {
 
     pub fn set_title(&self, title: &str) {
         self.title_label.set_text(title);
+    }
+
+    /// Captures the visible player state before the widget tree is replaced for a new language.
+    pub fn export_state(&self) -> PlayerUiState {
+        PlayerUiState {
+            title: self.title_label.text().to_string(),
+            snapshot: self.last_snapshot.borrow().clone(),
+            p2p_line: self.p2p_line.borrow().clone(),
+            sync_running: self.syncing.get(),
+            sync_progress: self.sync_progress.fraction(),
+            skip_segments: self.skip_segments.borrow().clone(),
+            auto_skip: self.auto_skip.borrow().clone(),
+            last_auto_skip: self.last_auto_skip.get(),
+            next_label: self
+                .next_btn
+                .label()
+                .map(|label| label.to_string())
+                .unwrap_or_default(),
+            next_action: self.next_action.borrow().clone(),
+            next_autoplay: self.next_autoplay.get(),
+            next_fired: self.next_fired.get(),
+            subtitle_menu: self.sub_menu.state(),
+        }
+    }
+
+    /// Restores a captured player state into a freshly built widget for the same mpv session.
+    pub fn restore_state(&self, state: PlayerUiState) {
+        self.title_label.set_text(&state.title);
+        self.sub_menu.restore_state(state.subtitle_menu);
+        *self.skip_segments.borrow_mut() = state.skip_segments;
+        *self.auto_skip.borrow_mut() = state.auto_skip;
+        self.last_auto_skip.set(state.last_auto_skip);
+        *self.next_action.borrow_mut() = state.next_action;
+        self.next_autoplay.set(state.next_autoplay);
+        self.next_fired.set(state.next_fired);
+        if !state.next_label.is_empty() {
+            self.next_btn.set_label(&state.next_label);
+        }
+        *self.p2p_line.borrow_mut() = state.p2p_line;
+        self.set_sync_running(state.sync_running);
+        self.sync_progress
+            .set_fraction(state.sync_progress.clamp(0.0, 1.0));
+        self.update_snapshot(&state.snapshot);
+    }
+
+    /// Stops this widget's snapshot timer when its tree is discarded after a language rebuild.
+    pub fn dispose(&self) {
+        self.disposed.set(true);
     }
 
     /// Subtitle appearance from the active profile, shown by the menu's "ضبط" tab.
@@ -1125,6 +1202,7 @@ impl FullPlayerWidget {
                     &self.gl,
                     &self.gl_ctx,
                     &self.needs_render,
+                    &self.render_tx,
                     &self.error_label,
                     pending,
                 );
@@ -1344,6 +1422,7 @@ fn attach_now(
     gl: &Rc<RefCell<Option<glow::Context>>>,
     gl_ctx: &Rc<RefCell<Option<MpvGlContext>>>,
     needs_render: &Arc<AtomicBool>,
+    render_tx: &tokio::sync::mpsc::UnboundedSender<()>,
     error_label: &Label,
     pending: PendingAttach,
 ) {
@@ -1368,8 +1447,11 @@ fn attach_now(
     match MpvGlContext::new(&pending.lib, pending.handle, gl_loader::get_proc_address) {
         Ok(mut context) => {
             let flag = needs_render.clone();
+            let tx = render_tx.clone();
             context.set_update_callback(move || {
-                flag.store(true, Ordering::Release);
+                if !flag.swap(true, Ordering::AcqRel) {
+                    let _ = tx.send(());
+                }
             });
             *gl_ctx.borrow_mut() = Some(context);
             eprintln!("[gtk4] mpv render context ready");

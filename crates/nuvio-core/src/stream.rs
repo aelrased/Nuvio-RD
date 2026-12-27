@@ -32,8 +32,8 @@ pub struct StreamItem {
     pub subtitles: Vec<crate::subtitle::SubtitleItem>,
     /// Raw `clientResolve` object, preserved for the debrid port.
     pub client_resolve: Option<Value>,
-    /// Season/episode of a scraped torrent (Knaben): debrid file selection uses these without
-    /// turning the source into a `clientResolve` stream, so P2P fallback still works.
+    /// Season/episode of a scraped torrent: debrid file selection uses these without turning
+    /// the source into a `clientResolve` stream, so P2P fallback still works.
     pub season: Option<i64>,
     pub episode: Option<i64>,
     /// Provider id forced by a duplicated source card (e.g. `torbox` or `realdebrid`).

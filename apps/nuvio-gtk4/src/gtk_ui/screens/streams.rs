@@ -12,14 +12,13 @@ use gtk4::{
 use nuvio_app::AppCore;
 use nuvio_app::services::debrid;
 use nuvio_app::services::easynews;
-use nuvio_app::services::knaben;
 use nuvio_app::services::title_names;
 use nuvio_app::services::usenet;
 use nuvio_app::streams::{self, StreamEntry};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn push_alias(out: &mut Vec<String>, value: &str) {
     let value = value.trim();
@@ -52,7 +51,7 @@ async fn wait_lookup(
 }
 
 /// TMDB-first release aliases: original-title forms, English/Latin TMDB names, elCinema
-/// fallback names, then the remaining TMDB spellings. Capped so Knaben/Easynews query slots are
+/// fallback names, then the remaining TMDB spellings. Capped so Easynews/Usenet query slots are
 /// not filled with unrelated translations.
 fn merge_aliases(
     title: &str,
@@ -127,11 +126,28 @@ fn insert_aliases(target: &mut Vec<String>, aliases: &[String], title: &str, sta
     at
 }
 
+#[derive(Clone)]
+struct StreamRequest {
+    content_type: String,
+    id: String,
+    title: String,
+    original_title: Option<String>,
+    imdb_id: Option<String>,
+    year: Option<i32>,
+    season: Option<i32>,
+    episode: Option<i32>,
+}
+
 pub struct StreamsDialog {
     window: Window,
     list: GtkBox,
     filters: GtkBox,
     filters_scroll: ScrolledWindow,
+    /// Inner strip with "الكل" and the addon chips. The refresh chip sits before it in
+    /// `filters` and is never rebuilt, so its rotation animation survives streaming results.
+    chips: GtkBox,
+    refresh_icon: RefreshIcon,
+    request: RefCell<Option<StreamRequest>>,
     groups: RefCell<Vec<streams::StreamGroup>>,
     /// Addon order of each group (streaming responses arrive out of order).
     orders: RefCell<Vec<usize>>,
@@ -232,6 +248,20 @@ impl StreamsDialog {
         let filters = GtkBox::new(Orientation::Horizontal, 8);
         filters.set_direction(crate::gtk_ui::i18n::text_direction());
         filters.set_halign(Align::Start);
+        // The refresh control always leads the strip (like ProviderFilterRow in the original):
+        // a spinning Refresh icon that reloads every source with a cache-bypassing search.
+        let refresh_button = Button::new();
+        refresh_button.add_css_class("chip");
+        refresh_button.add_css_class("refresh-chip");
+        refresh_button.set_tooltip_text(Some(&t("تحديث")));
+        refresh_button.set_valign(Align::Center);
+        let refresh_icon = RefreshIcon::new();
+        refresh_button.set_child(Some(&refresh_icon.drawing));
+        filters.append(&refresh_button);
+        let chips = GtkBox::new(Orientation::Horizontal, 8);
+        chips.set_direction(crate::gtk_ui::i18n::text_direction());
+        chips.set_valign(Align::Center);
+        filters.append(&chips);
         let filters_scroll = ScrolledWindow::builder()
             // Scrollable by wheel/drag, but no bar across the chips (the web hides it).
             .hscrollbar_policy(PolicyType::External)
@@ -265,6 +295,9 @@ impl StreamsDialog {
             list,
             filters,
             filters_scroll: filters_scroll.clone(),
+            chips,
+            refresh_icon,
+            request: RefCell::new(None),
             groups: RefCell::new(Vec::new()),
             orders: RefCell::new(Vec::new()),
             filter: RefCell::new(None),
@@ -280,7 +313,15 @@ impl StreamsDialog {
         });
         {
             let window = window.clone();
-            close.connect_clicked(move |_| window.close());
+            let dialog = dialog.clone();
+            close.connect_clicked(move |_| {
+                dialog.refresh_icon.set_spinning(false);
+                window.close();
+            });
+        }
+        {
+            let dialog = dialog.clone();
+            refresh_button.connect_clicked(move |_| dialog.reload());
         }
         window.present();
         dialog
@@ -292,53 +333,125 @@ impl StreamsDialog {
         id: String,
         title: String,
         original_title: Option<String>,
+        imdb_id: Option<String>,
         year: Option<i32>,
         season: Option<i32>,
         episode: Option<i32>,
     ) {
+        let request = StreamRequest {
+            content_type,
+            id,
+            title,
+            original_title,
+            imdb_id,
+            year,
+            season,
+            episode,
+        };
+        *self.request.borrow_mut() = Some(request.clone());
+        self.run_search(request, false);
+    }
+
+    /// The top refresh chip: `StreamsRepository.reload(forceRefresh = true)` in the original —
+    /// drop the shown results and ask every source again without using cached answers.
+    fn reload(self: &Rc<Self>) {
+        let Some(request) = self.request.borrow().clone() else {
+            return;
+        };
+        self.run_search(request, true);
+    }
+
+    fn run_search(self: &Rc<Self>, request: StreamRequest, force_refresh: bool) {
+        let StreamRequest {
+            content_type,
+            id,
+            title,
+            original_title,
+            imdb_id,
+            year,
+            season,
+            episode,
+        } = request;
+        if force_refresh {
+            xtream::invalidate_vod_cache();
+        }
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
+        self.refresh_icon.set_spinning(true);
+        let search_title = title_names::base_search_title(&title);
+        let alternate_id = imdb_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|tt| match (season, episode) {
+                (Some(season), Some(episode)) => format!("{tt}:{season}:{episode}"),
+                _ => tt.to_string(),
+            });
+        let tmdb_lookup_id = imdb_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| id.clone());
         clear(&self.list);
         self.groups.borrow_mut().clear();
         self.orders.borrow_mut().clear();
         *self.filter.borrow_mut() = None;
         self.filters_snapped.set(false);
-        self.filters.set_visible(false);
-        self.filters_scroll.set_visible(false);
+        self.filters.set_visible(true);
+        self.filters_scroll.set_visible(true);
+        clear(&self.chips);
+        self.filter_chips.borrow_mut().clear();
+        self.add_all_chip();
         self.status.set_text(&t("جارٍ البحث في المصادر…"));
         self.spinner.start();
         self.spinner.set_visible(true);
 
         let core = self.core.clone();
         let profile = core.active_profile();
-        // VyseTV's "user sources only": with it on, the built-in Knaben and Easynews groups are
+        // VyseTV's "user sources only": with it on, the built-in Easynews and IPTV groups are
         // never asked. Usenet stays, since it runs only from the user's own providers/indexers.
-        let user_sources_only = core
+        let player_settings = core
             .app_store
             .profile_settings(profile)
-            .map(|settings| settings.player.user_sources_only)
-            .unwrap_or(false);
-        // The built-in Knaben source needs only the title, so it works even without addons.
-        let builtin_query = if user_sources_only {
-            None
-        } else {
-            knaben::Query::from_playback(&title, &content_type, year, season, episode)
-        };
+            .unwrap_or_default();
+        let user_sources_only = player_settings.player.user_sources_only;
+        let iptv_search = player_settings.player.iptv_sources_enabled && !user_sources_only;
+        // The built-in Easynews source needs only the title, so it works even without addons.
+        let easynews_settings = easynews::settings(&core.app_store, profile);
+        let easynews_ready = easynews_settings.usable() && !user_sources_only;
         let has_addons = core
             .app_store
-            .addons(profile)
+            .profiles()
+            .ok()
+            .map(|all| all.addon_profile(profile))
+            .and_then(|addon_profile| core.app_store.addons(addon_profile).ok())
             .map(|items| items.iter().any(|item| item.enabled))
             .unwrap_or(false);
         let plugins = core.plugins.view(profile);
         let has_plugins = plugins.enabled && plugins.scrapers.iter().any(|scraper| scraper.enabled);
-        // Saved Xtream portals act as a built-in VOD source in the Sources window, using the
-        // same credentials as Live TV. Usenet stays available too when only it is configured.
-        let portals = xtream::load_portals(&core);
+        // Saved Xtream portals and M3U playlists act as a built-in VOD source in the Sources
+        // window, using the same servers as Live TV; the user can turn it off in Settings → Playback.
+        let (portals, m3u_playlists) = if iptv_search {
+            (
+                xtream::load_portals(&core),
+                xtream::load_m3u_playlists(&core),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let usenet_config = usenet::settings(&core.app_store, profile);
         let usenet_ready = usenet_config.enabled && !usenet_config.indexers.is_empty();
-        if !has_addons && !has_plugins && builtin_query.is_none() && portals.is_empty() && !usenet_ready {
+        if !has_addons
+            && !has_plugins
+            && !easynews_ready
+            && portals.is_empty()
+            && m3u_playlists.is_empty()
+            && !usenet_ready
+        {
             self.spinner.stop();
             self.spinner.set_visible(false);
+            self.refresh_icon.set_spinning(false);
             self.status
                 .set_text(&t("لا توجد إضافات مفعّلة. أضف إضافة من الإعدادات."));
             return;
@@ -395,9 +508,14 @@ impl StreamsDialog {
                         .await
                         .map_err(|error| error.to_string())?;
                     let search = core.streams.begin();
-                    let addon_count = streams::target_count(&loaded.manifests, &content_type, &id);
-                    // Connected debrid providers get a badge on every torrent card (Knaben
-                    // included) and one card per provider, exactly like the web client.
+                    let addon_count = streams::target_count_with_alias(
+                        &loaded.manifests,
+                        &content_type,
+                        &id,
+                        alternate_id.as_deref(),
+                    );
+                    // Connected debrid providers get a badge on every torrent card and one
+                    // card per provider, exactly like the web client.
                     let profile = core.active_profile();
                     let choices: Vec<(String, String)> =
                         debrid::available(&core.app_store, profile)
@@ -413,9 +531,7 @@ impl StreamsDialog {
                     // Arabic titles are usually cataloged under Latin names: each built-in
                     // search below adds the elCinema English name itself, in parallel with the
                     // addons, so a slow elCinema never delays the first source shown.
-                    let knaben_query = builtin_query.clone();
                     let tx_addons = tx.clone();
-                    let tx_builtin = tx.clone();
                     let tx_usenet = tx.clone();
                     let tx_easynews = tx.clone();
                     let tx_iptv = tx.clone();
@@ -431,7 +547,7 @@ impl StreamsDialog {
                         tokio::sync::watch::channel::<Option<Vec<String>>>(None);
                     {
                         let core = core.clone();
-                        let tmdb_id = id.clone();
+                        let tmdb_id = tmdb_lookup_id.clone();
                         let tmdb_type = content_type.clone();
                         let tx = tmdb_tx.clone();
                         tokio::spawn(async move {
@@ -451,7 +567,7 @@ impl StreamsDialog {
                         });
                     }
                     {
-                        let lookup_title = title.clone();
+                        let lookup_title = search_title.clone();
                         let tx = elcinema_tx.clone();
                         tokio::spawn(async move {
                             let names = if title_names::contains_arabic(&lookup_title) {
@@ -462,13 +578,14 @@ impl StreamsDialog {
                             let _ = tx.send(Some(names));
                         });
                     }
-                    let addons = streams::search_in_streamed(
+                    let addons = streams::search_in_streamed_with_alias(
                         &core.addons.client,
                         &core.streams,
                         &loaded.manifests,
                         &content_type,
                         &id,
-                        false,
+                        alternate_id.as_deref(),
+                        force_refresh,
                         active_code.as_deref(),
                         search,
                         0,
@@ -477,76 +594,6 @@ impl StreamsDialog {
                             let _ = tx_addons.send(part);
                         },
                     );
-                    // Knaben searches while the addons are still answering and streams its group
-                    // as soon as it has an answer, so it never waits for the slowest addon.
-                    let builtin = async {
-                        let mut query = knaben_query.clone()?;
-                        let mut tmdb_rx = tmdb_rx.clone();
-                        let mut elcinema_rx = elcinema_rx.clone();
-                        let (original_ref, tmdb_names, el_names) = tokio::join!(
-                            original_lookup.get_or_init(|| async {
-                                if let Some(value) = original_title
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|value| !value.is_empty())
-                                {
-                                    return Some(value.to_string());
-                                }
-                                tokio::time::timeout(
-                                    Duration::from_secs(4),
-                                    nuvio_app::services::tmdb::original_title_for_search(
-                                        &core.client,
-                                        &core.app_store,
-                                        profile,
-                                        &title,
-                                        &content_type,
-                                        year,
-                                    ),
-                                )
-                                .await
-                                .ok()
-                                .flatten()
-                            }),
-                            wait_lookup(&mut tmdb_rx, TMDB_NAMES_WAIT),
-                            wait_lookup(&mut elcinema_rx, ELCINEMA_NAMES_WAIT)
-                        );
-                        let original = original_ref.clone();
-                        let original_forms: Vec<String> = original
-                            .as_deref()
-                            .map(title_names::original_title_forms)
-                            .unwrap_or_default();
-                        let aliases = merge_aliases(
-                            &query.title,
-                            &original_forms,
-                            &tmdb_names,
-                            &el_names,
-                            5,
-                        );
-                        insert_aliases(&mut query.alt_titles, &aliases, &query.title, 0);
-                        let query = &query;
-                        let order = addon_count;
-                        let group = match knaben::search(query).await {
-                            Ok(items) => streams::plugin_group(
-                                &core.streams,
-                                search,
-                                order,
-                                knaben::ADDON_NAME,
-                                items,
-                                active_code.as_deref(),
-                            ),
-                            Err(error) => streams::StreamGroup {
-                                addon_name: knaben::ADDON_NAME.to_string(),
-                                streams: Vec::new(),
-                                error: Some(error),
-                            },
-                        };
-                        let _ = tx_builtin.send(streams::StreamPart {
-                            request_id: 0,
-                            order,
-                            group: group.clone(),
-                        });
-                        Some(group)
-                    };
                     // Usenet releases from the user's Newznab indexers are searched alongside the
                     // addons, so a movie can be played straight from this same Sources window.
                     let usenet_group = async {
@@ -570,7 +617,7 @@ impl StreamsDialog {
                                         &core.client,
                                         &core.app_store,
                                         profile,
-                                        &title,
+                                        &search_title,
                                         &content_type,
                                         year,
                                     ),
@@ -588,24 +635,27 @@ impl StreamsDialog {
                         } else {
                             "tv"
                         };
-                        let raw = id.split(':').next().unwrap_or("").trim();
+                        let raw = imdb_id
+                            .as_deref()
+                            .map(|value| value.split(':').next().unwrap_or(value).trim())
+                            .unwrap_or("");
                         let imdb = raw.starts_with("tt").then_some(raw);
                         // Every spelling of the title (the meta title, its Franco/folded forms,
                         // TMDB English/translated names and its elCinema fallback name),
                         // suffixed for the indexer.
-                        let mut bases = title_names::variants(&title);
+                        let mut bases = title_names::variants(&search_title);
                         let original_forms: Vec<String> = original
                             .as_deref()
                             .map(title_names::original_title_forms)
                             .unwrap_or_default();
                         let aliases = merge_aliases(
-                            &title,
+                            &search_title,
                             &original_forms,
                             &tmdb_names,
                             &el_names,
                             6,
                         );
-                        insert_aliases(&mut bases, &aliases, &title, 1);
+                        insert_aliases(&mut bases, &aliases, &search_title, 1);
                         let mut text_queries: Vec<String> = Vec::new();
                         for base in bases {
                             let value = if kind == "tv" {
@@ -634,7 +684,7 @@ impl StreamsDialog {
                                 text_queries.push(value);
                             }
                         }
-                        let order = addon_count + 1;
+                        let order = addon_count;
                         let releases = match usenet::search(
                             &core.client,
                             &usenet_config,
@@ -678,20 +728,15 @@ impl StreamsDialog {
                         });
                         Some(group)
                     };
-                    let easynews_settings =
-                        easynews::settings(&core.app_store, core.active_profile());
-                    let easynews_ready = easynews_settings.usable() && !user_sources_only;
-                    let easynews_query = knaben_query.as_ref().map(|query| easynews::Query {
-                        title: query.title.clone(),
-                        alt_titles: query.alt_titles.clone(),
-                        series: query.series,
-                        year: query.year,
-                        season: query.season,
-                        episode: query.episode,
-                    });
                     let easynews_group = async {
                         let mut query = if easynews_ready {
-                            easynews_query.clone()
+                            easynews::Query::from_playback(
+                                &search_title,
+                                &content_type,
+                                year,
+                                season,
+                                episode,
+                            )
                         } else {
                             None
                         }?;
@@ -712,7 +757,7 @@ impl StreamsDialog {
                                         &core.client,
                                         &core.app_store,
                                         profile,
-                                        &title,
+                                        &search_title,
                                         &content_type,
                                         year,
                                     ),
@@ -738,7 +783,7 @@ impl StreamsDialog {
                         );
                         insert_aliases(&mut query.alt_titles, &aliases, &query.title, 0);
                         let query = &query;
-                        let order = addon_count + 2;
+                        let order = addon_count + 1;
                         let hits =
                             match easynews::search(&core.client, &easynews_settings, query).await {
                                 Ok(found) => found,
@@ -772,11 +817,11 @@ impl StreamsDialog {
                         });
                         Some(group)
                     };
-                    // Saved Xtream portals: search their movie/series catalog with every known
-                    // spelling of the title (localized, original, English/French, Franco) and
-                    // present the matching streams as an ordinary IPTV group in this window.
+                    // Saved Xtream portals and M3U playlists: search their movie/series entries
+                    // with every known spelling of the title (localized, original,
+                    // English/French, Franco) and present the matches as an ordinary IPTV group.
                     let iptv_group = async {
-                        if portals.is_empty() {
+                        if portals.is_empty() && m3u_playlists.is_empty() {
                             return None;
                         }
                         let original = original_lookup
@@ -794,7 +839,7 @@ impl StreamsDialog {
                                         &core.client,
                                         &core.app_store,
                                         profile,
-                                        &title,
+                                        &search_title,
                                         &content_type,
                                         year,
                                     ),
@@ -820,7 +865,7 @@ impl StreamsDialog {
                             }
                         );
                         let mut aliases = Vec::new();
-                        for value in title_names::variants(&title) {
+                        for value in title_names::variants(&search_title) {
                             push_alias(&mut aliases, &value);
                         }
                         if let Some(original) = &original {
@@ -838,10 +883,11 @@ impl StreamsDialog {
                         {
                             push_alias(&mut aliases, &value);
                         }
-                        let order = addon_count + 3;
+                        let order = addon_count + 2;
                         let items = match xtream::search_vod(
                             &core.client,
                             &portals,
+                            &m3u_playlists,
                             &content_type,
                             &aliases,
                             year,
@@ -880,11 +926,8 @@ impl StreamsDialog {
                         });
                         Some(group)
                     };
-                    let (mut groups, builtin, usenet_result, easynews_result, iptv_result) =
-                        tokio::join!(addons, builtin, usenet_group, easynews_group, iptv_group);
-                    if let Some(group) = builtin {
-                        groups.push(group);
-                    }
+                    let (mut groups, usenet_result, easynews_result, iptv_result) =
+                        tokio::join!(addons, usenet_group, easynews_group, iptv_group);
                     if let Some(group) = usenet_result {
                         groups.push(group);
                     }
@@ -903,6 +946,7 @@ impl StreamsDialog {
                 if worker_dialog.generation.get() != generation {
                     return;
                 }
+                worker_dialog.refresh_icon.set_spinning(false);
                 worker_dialog.spinner.stop();
                 worker_dialog.spinner.set_visible(false);
                 match result {
@@ -943,39 +987,36 @@ impl StreamsDialog {
         }
     }
 
+    fn add_all_chip(self: &Rc<Self>) {
+        let all = Button::with_label(&t("الكل"));
+        all.add_css_class("chip");
+        if self.filter.borrow().is_none() {
+            all.add_css_class("active");
+        }
+        let screen = self.clone();
+        all.connect_clicked(move |_| {
+            *screen.filter.borrow_mut() = None;
+            screen.refresh_filter_chips();
+            screen.render_groups();
+        });
+        self.chips.append(&all);
+        self.filter_chips.borrow_mut().push((None, all));
+    }
+
     /// Addon chips above the sources (web `.source-filters`).
     fn build_filters(self: &Rc<Self>) {
         // Rebuilding drops every chip, which resets the strip's adjustment to the start:
         // remember where the user scrolled to and restore it once the range is final
         // again (a later groups update must not lose the addon they scrolled to).
         let restore_value = self.filters_scroll.hadjustment().value();
-        clear(&self.filters);
+        clear(&self.chips);
         self.filter_chips.borrow_mut().clear();
         let groups = self.groups.borrow().clone();
-        if groups.len() <= 1 {
-            self.filters.set_visible(false);
-            self.filters_scroll.set_visible(false);
-            return;
-        }
         self.filters.set_visible(true);
         self.filters_scroll.set_visible(true);
         let current = self.filter.borrow().clone();
         // The web chips show the addon name only (the count is in the status line).
-        let all = Button::with_label(&t("الكل"));
-        all.add_css_class("chip");
-        if current.is_none() {
-            all.add_css_class("active");
-        }
-        {
-            let screen = self.clone();
-            all.connect_clicked(move |_| {
-                *screen.filter.borrow_mut() = None;
-                screen.refresh_filter_chips();
-                screen.render_groups();
-            });
-        }
-        self.filters.append(&all);
-        self.filter_chips.borrow_mut().push((None, all.clone()));
+        self.add_all_chip();
         for group in groups.iter() {
             if group.streams.is_empty() && group.error.is_none() {
                 continue;
@@ -994,7 +1035,7 @@ impl StreamsDialog {
                     screen.render_groups();
                 });
             }
-            self.filters.append(&chip);
+            self.chips.append(&chip);
             self.filter_chips
                 .borrow_mut()
                 .push((Some(group.addon_name.clone()), chip.clone()));
@@ -1536,6 +1577,139 @@ fn format_size(bytes: i64) -> String {
     } else {
         format!("{:.0} MB", value / MB)
     }
+}
+
+/// The original's `RefreshChip` spinner: starts after 100 ms, turns linearly once per second
+/// while loading, and when the search ends finishes the current turn (if one had completed)
+/// before resting upright again.
+struct RefreshIcon {
+    drawing: gtk4::DrawingArea,
+    angle: Rc<Cell<f64>>,
+    spinning: Rc<Cell<bool>>,
+    completed_turn: Rc<Cell<bool>>,
+    /// Bumped on every start/stop to cancel the previous timer callback.
+    token: Rc<Cell<u64>>,
+}
+
+impl RefreshIcon {
+    fn new() -> Self {
+        let angle = Rc::new(Cell::new(0.0));
+        let draw_angle = angle.clone();
+        let drawing = gtk4::DrawingArea::new();
+        let size = crate::gtk_ui::px(20);
+        drawing.set_content_width(size);
+        drawing.set_content_height(size);
+        drawing.set_size_request(size, size);
+        drawing.set_halign(Align::Center);
+        drawing.set_valign(Align::Center);
+        drawing.set_draw_func(move |_, cr, width, height| {
+            draw_refresh_icon(cr, f64::from(width), f64::from(height), draw_angle.get());
+        });
+        Self {
+            drawing,
+            angle,
+            spinning: Rc::new(Cell::new(false)),
+            completed_turn: Rc::new(Cell::new(false)),
+            token: Rc::new(Cell::new(0)),
+        }
+    }
+
+    fn set_spinning(&self, spinning: bool) {
+        if spinning {
+            if self.spinning.replace(true) {
+                return;
+            }
+            let token = self.token.get().wrapping_add(1);
+            self.token.set(token);
+            self.completed_turn.set(false);
+            self.angle.set(0.0);
+            self.drawing.queue_draw();
+            let angle = self.angle.clone();
+            let completed = self.completed_turn.clone();
+            let token_cell = self.token.clone();
+            let drawing = self.drawing.clone();
+            let started = Instant::now();
+            gtk4::glib::timeout_add_local(Duration::from_millis(16), move || {
+                if token_cell.get() != token {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                let elapsed = started.elapsed();
+                if elapsed < Duration::from_millis(100) {
+                    return gtk4::glib::ControlFlow::Continue;
+                }
+                let seconds = (elapsed - Duration::from_millis(100)).as_secs_f64();
+                if seconds >= 1.0 {
+                    completed.set(true);
+                }
+                angle.set(seconds.fract() * 360.0);
+                drawing.queue_draw();
+                gtk4::glib::ControlFlow::Continue
+            });
+        } else {
+            if !self.spinning.replace(false) {
+                return;
+            }
+            let token = self.token.get().wrapping_add(1);
+            self.token.set(token);
+            let angle = self.angle.get();
+            if self.completed_turn.get() && angle > 0.0 {
+                let remaining = ((360.0 - angle) / 360.0).max(0.001);
+                let angle_cell = self.angle.clone();
+                let token_cell = self.token.clone();
+                let drawing = self.drawing.clone();
+                let started = Instant::now();
+                gtk4::glib::timeout_add_local(Duration::from_millis(16), move || {
+                    if token_cell.get() != token {
+                        return gtk4::glib::ControlFlow::Break;
+                    }
+                    let progress = (started.elapsed().as_secs_f64() / remaining).min(1.0);
+                    if progress >= 1.0 {
+                        angle_cell.set(0.0);
+                        drawing.queue_draw();
+                        gtk4::glib::ControlFlow::Break
+                    } else {
+                        angle_cell.set(angle + (360.0 - angle) * progress);
+                        drawing.queue_draw();
+                        gtk4::glib::ControlFlow::Continue
+                    }
+                });
+            } else {
+                self.angle.set(0.0);
+                self.drawing.queue_draw();
+            }
+        }
+    }
+}
+
+/// Material Rounded "refresh" glyph at 24×24, rotated around the drawing center.
+fn draw_refresh_icon(cr: &gtk4::cairo::Context, width: f64, height: f64, angle_deg: f64) {
+    let size = width.min(height);
+    if size <= 0.0 {
+        return;
+    }
+    let scale = size / 24.0;
+    let _ = cr.save();
+    cr.translate(width / 2.0, height / 2.0);
+    cr.rotate(angle_deg.to_radians());
+    cr.scale(scale, scale);
+    cr.translate(-12.0, -12.0);
+    cr.set_source_rgb(0.945, 0.949, 0.961);
+    cr.move_to(17.65, 6.35);
+    cr.curve_to(16.2, 4.9, 14.21, 4.0, 12.0, 4.0);
+    cr.curve_to(7.58, 4.0, 4.01, 7.58, 4.01, 12.0);
+    cr.curve_to(4.01, 16.42, 7.58, 20.0, 12.0, 20.0);
+    cr.curve_to(15.73, 20.0, 18.84, 17.45, 19.73, 14.0);
+    cr.line_to(17.65, 14.0);
+    cr.curve_to(16.83, 16.33, 14.61, 18.0, 12.0, 18.0);
+    cr.curve_to(8.69, 18.0, 6.0, 15.31, 6.0, 12.0);
+    cr.curve_to(6.0, 8.69, 8.69, 6.0, 12.0, 6.0);
+    cr.curve_to(13.66, 6.0, 15.14, 6.69, 16.22, 7.78);
+    cr.line_to(13.0, 11.0);
+    cr.line_to(20.0, 11.0);
+    cr.line_to(20.0, 4.0);
+    cr.close_path();
+    let _ = cr.fill();
+    let _ = cr.restore();
 }
 
 fn clear(container: &GtkBox) {

@@ -120,7 +120,8 @@ impl DetailsScreen {
                     // fallback).
                     {
                         let mut titles: Vec<String> = Vec::new();
-                        for candidate in [Some(details.meta.name.clone()), details.meta.original_name.clone()]
+                        let clean_name = nuvio_app::services::title_names::base_search_title(&details.meta.name);
+                        for candidate in [Some(clean_name), details.meta.original_name.clone()]
                             .into_iter()
                             .flatten()
                         {
@@ -137,7 +138,11 @@ impl DetailsScreen {
                         }
                         let tmdb_client = core.client.clone();
                         let tmdb_store = core.app_store.clone();
-                        let tmdb_id = details.meta.id.clone();
+                        let tmdb_id = details
+                            .meta
+                            .imdb_id
+                            .clone()
+                            .unwrap_or_else(|| details.meta.id.clone());
                         let tmdb_type = details.meta.content_type.clone();
                         tokio::spawn(async move {
                             let _ = nuvio_app::services::tmdb::alternative_titles_for_search(
@@ -1089,6 +1094,7 @@ pub fn movie_item(meta: &MetaDetails) -> PlaybackItem {
         provider_name: None,
         last_stream_title: None,
         original_title: meta.original_name.clone(),
+        imdb_id: meta.imdb_id.clone(),
     }
 }
 
@@ -1110,6 +1116,7 @@ pub fn episode_item(meta: &MetaDetails, video: &MetaVideo) -> PlaybackItem {
         provider_name: None,
         last_stream_title: None,
         original_title: meta.original_name.clone(),
+        imdb_id: meta.imdb_id.clone(),
     }
 }
 
@@ -1160,7 +1167,6 @@ fn trailer_card(
     column.append(&art);
     let title = Label::new(Some(&trailer_display_name(trailer)));
     title.add_css_class("trailer-card-title");
-    title.set_direction(crate::gtk_ui::i18n::text_direction());
     title.set_xalign(crate::gtk_ui::i18n::start_align());
     title.set_halign(Align::Fill);
     title.set_wrap(true);

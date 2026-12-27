@@ -308,6 +308,9 @@ pub struct MetaDetails {
     /// The title in its original language/release form, when the source provides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_name: Option<String>,
+    /// IMDb id parsed from the meta id/fields or an IMDb link (e.g. Tarboosh custom items).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imdb_id: Option<String>,
     pub poster: Option<String>,
     pub background: Option<String>,
     pub logo: Option<String>,
@@ -416,6 +419,48 @@ fn dedupe(names: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
+fn imdb_id_in_text(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b't' && bytes[i + 1] == b't' && bytes[i + 2].is_ascii_digit() {
+            let boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let mut end = i + 2;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if boundary && end - (i + 2) >= 5 {
+                return Some(text[i..end].to_string());
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn imdb_id_of(meta: &Map<String, Value>, own_id: &str) -> Option<String> {
+    for field in ["imdb_id", "imdbId", "_imdbId"] {
+        if let Some(value) = optional_string(meta, field) {
+            if let Some(id) = imdb_id_in_text(&value) {
+                return Some(id);
+            }
+        }
+    }
+    if let Some(id) = imdb_id_in_text(own_id) {
+        return Some(id);
+    }
+    for link in array(meta, "links").iter().filter_map(Value::as_object) {
+        let category = optional_string(link, "category").unwrap_or_default();
+        let url = optional_string(link, "url").unwrap_or_default();
+        if category.eq_ignore_ascii_case("imdb") || url.contains("imdb.com/title/") {
+            if let Some(id) = imdb_id_in_text(&url) {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
 pub fn parse_meta(payload: &str) -> Result<MetaDetails, CoreError> {
     let root: Value = serde_json::from_str(payload)?;
     let meta = root
@@ -498,11 +543,14 @@ pub fn parse_meta(payload: &str) -> Result<MetaDetails, CoreError> {
         })
         .collect();
 
+    let id = required("id")?;
+    let imdb_id = imdb_id_of(meta, &id);
     Ok(MetaDetails {
-        id: required("id")?,
+        id,
         content_type: required("type")?,
         name: required("name")?,
         original_name: non_blank(s("originalName")).or_else(|| non_blank(s("originalTitle"))),
+        imdb_id,
         poster: s("poster"),
         background: s("background")
             .or_else(|| s("landscapePoster").filter(|v| !v.trim().is_empty())),
@@ -532,6 +580,25 @@ pub fn parse_meta(payload: &str) -> Result<MetaDetails, CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imdb_ids_are_parsed_from_ids_fields_and_links() {
+        let from_link = parse_meta(
+            r#"{"meta":{"id":"tarboosh3939-d252791","type":"series","name":"الكذبة · ترتيب شاهد",
+                "links":[{"name":"IMDb","category":"imdb","url":"https://www.imdb.com/title/tt32345015/"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(from_link.imdb_id.as_deref(), Some("tt32345015"));
+        let from_id = parse_meta(r#"{"meta":{"id":"tt3461252","type":"movie","name":"X"}}"#).unwrap();
+        assert_eq!(from_id.imdb_id.as_deref(), Some("tt3461252"));
+        let from_field = parse_meta(
+            r#"{"meta":{"id":"custom","type":"movie","name":"X","imdb_id":"tt0133093"}}"#,
+        )
+        .unwrap();
+        assert_eq!(from_field.imdb_id.as_deref(), Some("tt0133093"));
+        let none = parse_meta(r#"{"meta":{"id":"custom","type":"movie","name":"X"}}"#).unwrap();
+        assert_eq!(none.imdb_id, None);
+    }
 
     #[test]
     fn trailers_like_the_original() {

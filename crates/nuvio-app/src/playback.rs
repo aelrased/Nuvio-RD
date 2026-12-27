@@ -307,6 +307,7 @@ pub async fn next_episode(core: &AppCore, item: &PlaybackItem) -> Option<(Playba
             provider_name: None,
             last_stream_title: None,
             original_title: details.meta.original_name.clone(),
+            imdb_id: details.meta.imdb_id.clone(),
         },
         label,
     ))

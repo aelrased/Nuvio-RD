@@ -5,6 +5,7 @@ use gtk4::prelude::*;
 use gtk4::{Align, Box as GtkBox, Button, DropDown, Entry, Label, Orientation, Switch};
 use nuvio_app::AppCore;
 use nuvio_store::settings::{CARD_RADII, CARD_WIDTHS, CUSTOM_POSTER_SCREENS};
+use std::rc::Rc;
 use std::sync::Arc;
 
 fn muted(text: &str) -> Label {
@@ -29,7 +30,7 @@ fn row(name: &str, control: &impl IsA<gtk4::Widget>) -> GtkBox {
     row
 }
 
-pub fn build_language(core: Arc<AppCore>, body: GtkBox) {
+pub fn build_language(core: Arc<AppCore>, body: GtkBox, on_language: Rc<dyn Fn()>) {
     let settings = core
         .app_store
         .profile_settings(core.active_profile())
@@ -56,6 +57,7 @@ pub fn build_language(core: Arc<AppCore>, body: GtkBox) {
         let core = core.clone();
         let status = status.clone();
         let values = values.to_vec();
+        let on_language = on_language.clone();
         choice.connect_selected_notify(move |drop| {
             let language = values[drop.selected() as usize].to_string();
             let saved_language = language.clone();
@@ -64,7 +66,7 @@ pub fn build_language(core: Arc<AppCore>, body: GtkBox) {
             }) {
                 Ok(_) => {
                     crate::gtk_ui::i18n::set_language(&language);
-                    status.set_text(&t("✓ تم الحفظ. أعد فتح الصفحات لتطبيق التسميات."));
+                    on_language();
                 }
                 Err(error) => status.set_text(&crate::gtk_ui::i18n::t_fmt("تعذّر الحفظ: {}", &[format!("{}", error)])),
             }

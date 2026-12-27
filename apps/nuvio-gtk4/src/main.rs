@@ -45,6 +45,18 @@ fn configure_windows_runtime() {
     use std::os::windows::ffi::OsStringExt;
     use std::path::{Path, PathBuf};
 
+    // Prefer the NGL renderer (GL 3.3 core) on Windows: it avoids the older GL/WGL
+    // renderer's extra per-frame copies around GLArea and is GTK's preferred GL path since
+    // 4.14. An explicit GSK_RENDERER (gl, vulkan, cairo, ...) always wins so the user can
+    // switch renderers per driver without rebuilding.
+    if std::env::var_os("GSK_RENDERER").is_none()
+        && (gtk4::major_version(), gtk4::minor_version()) >= (4, 14)
+    {
+        unsafe {
+            std::env::set_var("GSK_RENDERER", "ngl");
+        }
+    }
+
     unsafe extern "system" {
         fn GetModuleHandleW(name: *const u16) -> *mut std::ffi::c_void;
         fn GetModuleFileNameW(module: *mut std::ffi::c_void, filename: *mut u16, size: u32) -> u32;

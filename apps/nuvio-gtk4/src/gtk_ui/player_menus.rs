@@ -142,6 +142,17 @@ pub struct SubtitleChoice {
     pub target: SubtitleTarget,
 }
 
+/// Visual/menu state carried across a full widget-tree rebuild (language change).
+#[derive(Clone)]
+pub struct SubtitleMenuState {
+    settings: SubtitleSettings,
+    addons: Vec<SubtitleChoice>,
+    preferred: Vec<String>,
+    search_status: String,
+    sync_status: String,
+    delay_ms: i64,
+}
+
 #[derive(Clone)]
 pub struct SubtitleCallbacks {
     pub delay: Rc<dyn Fn(i64)>,
@@ -187,6 +198,7 @@ impl SubtitleMenu {
         popover.set_position(gtk4::PositionType::Top);
 
         let root = GtkBox::new(Orientation::Vertical, 8);
+        root.set_direction(gtk4::TextDirection::Ltr);
         root.set_width_request(crate::gtk_ui::px(430));
 
         let tabs = GtkBox::new(Orientation::Horizontal, 4);
@@ -452,6 +464,27 @@ impl SubtitleMenu {
     pub fn set_delay(&self, ms: i64) {
         self.delay_ms.set(ms);
         self.delay_label.set_text(&format_seconds(ms));
+    }
+
+    pub fn state(&self) -> SubtitleMenuState {
+        SubtitleMenuState {
+            settings: self.settings.borrow().clone(),
+            addons: self.addons.borrow().clone(),
+            preferred: self.preferred.borrow().clone(),
+            search_status: self.status.text().to_string(),
+            sync_status: self.sync_status.text().to_string(),
+            delay_ms: self.delay_ms.get(),
+        }
+    }
+
+    pub fn restore_state(&self, state: SubtitleMenuState) {
+        self.set_settings(state.settings);
+        *self.preferred.borrow_mut() = state.preferred;
+        *self.addons.borrow_mut() = state.addons;
+        self.rebuild_list();
+        self.set_search_status(&state.search_status);
+        self.set_sync_status(&state.sync_status);
+        self.set_delay(state.delay_ms);
     }
 
     pub fn update(&self, snapshot: &PlayerSnapshot) {
@@ -771,6 +804,7 @@ impl PartyPanel {
         popover.set_parent(parent);
 
         let root = GtkBox::new(Orientation::Vertical, 8);
+        root.set_direction(gtk4::TextDirection::Ltr);
         root.set_width_request(crate::gtk_ui::px(430));
 
         let tabs = GtkBox::new(Orientation::Horizontal, 4);
@@ -1339,6 +1373,7 @@ impl EnhanceMenu {
         popover.set_parent(&button);
 
         let root = GtkBox::new(Orientation::Vertical, 8);
+        root.set_direction(gtk4::TextDirection::Ltr);
         root.set_width_request(crate::gtk_ui::px(440));
         let tabs = GtkBox::new(Orientation::Horizontal, 4);
         tabs.add_css_class("pc-menu-tabs");

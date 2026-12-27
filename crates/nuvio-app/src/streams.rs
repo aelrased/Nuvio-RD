@@ -281,6 +281,37 @@ pub fn target_count(manifests: &[AddonManifest], content_type: &str, id: &str) -
     targets(manifests, content_type, id).len()
 }
 
+/// Each stream addon with the id it supports: the primary id when accepted, otherwise the
+/// resolved IMDb/tmdb id (e.g. Tarboosh custom catalog ids queried from Quantum's `tt` addon).
+fn targets_with_alias<'a>(
+    manifests: &'a [AddonManifest],
+    content_type: &str,
+    id: &str,
+    alternate_id: Option<&str>,
+) -> Vec<(&'a AddonManifest, String)> {
+    manifests
+        .iter()
+        .filter_map(|manifest| {
+            if manifest.supports_resource("stream", content_type, id) {
+                return Some((manifest, id.to_string()));
+            }
+            let alternate = alternate_id.map(str::trim).filter(|value| !value.is_empty())?;
+            manifest
+                .supports_resource("stream", content_type, alternate)
+                .then(|| (manifest, alternate.to_string()))
+        })
+        .collect()
+}
+
+pub fn target_count_with_alias(
+    manifests: &[AddonManifest],
+    content_type: &str,
+    id: &str,
+    alternate_id: Option<&str>,
+) -> usize {
+    targets_with_alias(manifests, content_type, id, alternate_id).len()
+}
+
 /// UI entry of one source; the stream itself goes to `cache` under the same key.
 fn entry_of(cache: &StreamCache, search: u64, order: usize, index: usize, addon_name: &str, stream: StreamItem, debrid_provider: Option<&str>) -> StreamEntry {
     let kind = kind_of(&stream);
@@ -359,15 +390,55 @@ pub async fn search_in_streamed(
     search: u64,
     request_id: u64,
     order_base: usize,
+    emit: impl FnMut(StreamPart),
+) -> Vec<StreamGroup> {
+    search_in_streamed_with_alias(
+        client,
+        cache,
+        manifests,
+        content_type,
+        id,
+        None,
+        force,
+        debrid_provider,
+        search,
+        request_id,
+        order_base,
+        emit,
+    )
+    .await
+}
+
+/// Like [`search_in_streamed`], but addons that reject `id` (for example a custom catalog id)
+/// are asked with `alternate_id` (the resolved IMDb id) when their manifest accepts it.
+#[allow(clippy::too_many_arguments)]
+pub async fn search_in_streamed_with_alias(
+    client: &AddonClient,
+    cache: &StreamCache,
+    manifests: &[AddonManifest],
+    content_type: &str,
+    id: &str,
+    alternate_id: Option<&str>,
+    force: bool,
+    debrid_provider: Option<&str>,
+    search: u64,
+    request_id: u64,
+    order_base: usize,
     mut emit: impl FnMut(StreamPart),
 ) -> Vec<StreamGroup> {
-    let targets = targets(manifests, content_type, id);
+    let targets = targets_with_alias(manifests, content_type, id, alternate_id);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    for (index, manifest) in targets.iter().enumerate() {
+    for (index, (manifest, request_id_value)) in targets.iter().enumerate() {
         let order = order_base + index;
         let client = client.clone();
         let tx = tx.clone();
-        let url = build_resource_url(&manifest.transport_url, "stream", content_type, id, None);
+        let url = build_resource_url(
+            &manifest.transport_url,
+            "stream",
+            content_type,
+            request_id_value,
+            None,
+        );
         let (name, addon_id, logo) = (
             manifest.name.clone(),
             format!("addon:{}:{}", manifest.id, manifest.transport_url),
@@ -487,6 +558,43 @@ mod tests {
         assert_eq!(groups[0].streams[0].debrid_provider.as_deref(), Some("RD"));
         assert_eq!(groups[0].streams[1].debrid_provider.as_deref(), Some("TB"));
         assert_eq!(cache.get(&groups[0].streams[0].key).unwrap().forced_debrid.as_deref(), Some("realdebrid"));
+    }
+
+    #[test]
+    fn stream_addon_ids_fall_back_to_the_resolved_imdb_id() {
+        let manifest = nuvio_core::manifest::parse_manifest(
+            "https://addon.test/manifest.json",
+            r#"{"id":"quantum","name":"Quantum","version":"1","types":["movie","series"],
+                "resources":["catalog",{"name":"stream","types":["movie","series"],"idPrefixes":["tt"]}],
+                "catalogs":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            target_count_with_alias(
+                &[manifest.clone()],
+                "series",
+                "tarboosh3939-d252791:1:1",
+                Some("tt32345015:1:1")
+            ),
+            1
+        );
+        assert_eq!(
+            target_count_with_alias(
+                &[manifest.clone()],
+                "series",
+                "tarboosh3939-d252791:1:1",
+                None
+            ),
+            0
+        );
+        let manifests = [manifest];
+        let targets = targets_with_alias(
+            &manifests,
+            "series",
+            "tarboosh3939-d252791:1:1",
+            Some("tt32345015:1:1"),
+        );
+        assert_eq!(targets[0].1, "tt32345015:1:1");
     }
 
     #[test]

@@ -13,7 +13,6 @@ pub mod enrich;
 pub mod epg;
 pub mod fonts;
 pub mod home;
-pub mod knaben;
 pub mod language_aliases;
 pub mod livetv;
 pub mod m3u;

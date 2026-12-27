@@ -17,7 +17,7 @@ use crate::gtk_ui::screens::streams::StreamsDialog;
 use crate::gtk_ui::screens::welcome::WelcomeScreen;
 use crate::gtk_ui::sidebar::{NavRoute, Sidebar, apply_color, initial};
 use crate::gtk_ui::trailer_popup::TrailerPopup;
-use crate::gtk_ui::util::run_blocking;
+use crate::gtk_ui::util::{leave_fullscreen, run_blocking, toggle_fullscreen};
 use crate::gtk_ui::xtream::Section;
 use crate::player_service::PlayerSession;
 use gtk4::prelude::*;
@@ -41,6 +41,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
+
+thread_local! {
+    /// Runs on the GTK thread when manifests loaded in the background changed the active
+    /// profile's addon list, so the screens showing addon data can be refreshed.
+    static ADDON_REFRESH_NOTIFY: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
 
 /// The subtitle the "sync by ear" button listens against.
 #[derive(Clone)]
@@ -346,9 +352,11 @@ enum Page {
     },
 }
 
-pub struct GtkApp {
-    window: ApplicationWindow,
+/// The complete widget tree built in the active interface language. Replacing `GtkApp::ui`
+/// rebuilds every screen, the sidebar and the player after a language change.
+struct Ui {
     root: Stack,
+    window_root: gtk4::Overlay,
     content: Stack,
     sidebar: Rc<Sidebar>,
     home: Rc<HomeScreen>,
@@ -362,9 +370,21 @@ pub struct GtkApp {
     see_all: Rc<SeeAllScreen>,
     servers_browse: Rc<ServersBrowseScreen>,
     profiles: Rc<ProfilesScreen>,
-    history: RefCell<Vec<Page>>,
+    welcome: Rc<WelcomeScreen>,
     player_widget: FullPlayerWidget,
     trailer_popup: TrailerPopup,
+}
+
+pub struct GtkApp {
+    window: ApplicationWindow,
+    ui: RefCell<Rc<Ui>>,
+    app_slot: Rc<RefCell<Option<Rc<GtkApp>>>>,
+    history: RefCell<Vec<Page>>,
+    rebuild_pending: Cell<bool>,
+    rebuild_reset_to_home: Cell<bool>,
+    /// Current snapshot sink for the player widget; replaced on a language rebuild so the new
+    /// widget receives future snapshots instead of the discarded one.
+    snapshot_tx: Arc<Mutex<Option<mpsc::Sender<PlayerSnapshot>>>>,
     trailer_request: Cell<u64>,
     trailer_retry: RefCell<Option<(MetaTrailer, String)>>,
     core: Arc<AppCore>,
@@ -453,6 +473,7 @@ fn playback_item_from_party_media(media: &nuvio_app::services::party::PartyMedia
         provider_name: None,
         last_stream_title: None,
         original_title: None,
+        imdb_id: None,
     }
 }
 
@@ -521,46 +542,18 @@ fn handle_deep_link(core: &Arc<AppCore>, raw: &str, tx: std::sync::mpsc::Sender<
     });
 }
 
-pub fn activate(app: &Application) {
-    let window = ApplicationWindow::builder()
-        .application(app)
-        .title("Nuvio GTK4")
-        .default_width(1400)
-        .default_height(860)
-        .build();
-    window.add_css_class("app-root");
-    // Fill the whole monitor (including over the desktop dock) so the RTL sidebar's gear and
-    // profile avatar are never hidden. F11 / Escape restore the normal window.
-    let key_controller = gtk4::EventControllerKey::new();
-    key_controller.connect_key_pressed(|controller, key, _code, _state| {
-        let Some(window) = controller
-            .widget()
-            .and_then(|widget| widget.downcast::<gtk4::Window>().ok())
-        else {
-            return glib::Propagation::Proceed;
-        };
-        match key {
-            gtk4::gdk::Key::F11 => {
-                if window.is_fullscreen() {
-                    window.unfullscreen();
-                } else {
-                    window.fullscreen();
-                }
-            }
-            gtk4::gdk::Key::Escape if window.is_fullscreen() => window.unfullscreen(),
-            _ => {}
-        }
-        glib::Propagation::Proceed
-    });
-    window.add_controller(key_controller);
-
+/// Builds the complete widget tree in the active interface language. Every screen, the
+/// sidebar and the player capture translated text at construction time, so a language change
+/// replaces this whole tree instead of mutating existing widgets.
+fn build_ui(
+    core: Arc<AppCore>,
+    session: Rc<RefCell<Option<PlayerSession>>>,
+    app_slot: Rc<RefCell<Option<Rc<GtkApp>>>>,
+) -> Ui {
+    let lang = crate::gtk_ui::i18n::current_code();
     let root = Stack::new();
     root.set_transition_type(StackTransitionType::Crossfade);
     root.set_transition_duration(180);
-
-    let session: Rc<RefCell<Option<PlayerSession>>> = Rc::new(RefCell::new(None));
-    // The widget callbacks are created before `GtkApp`; they reach it through this slot.
-    let app_slot: Rc<RefCell<Option<Rc<GtkApp>>>> = Rc::new(RefCell::new(None));
 
     let player_widget = FullPlayerWidget::new(
         {
@@ -575,7 +568,7 @@ pub fn activate(app: &Application) {
             let app_slot = app_slot.clone();
             move || {
                 if let Some(state) = app_slot.borrow().as_ref() {
-                    state.root.set_visible_child_name("shell");
+                    state.root().set_visible_child_name("shell");
                     state.close_player();
                 }
             }
@@ -747,10 +740,6 @@ pub fn activate(app: &Application) {
             }
         },
     );
-
-    let core = AppCore::new();
-    let lang = crate::gtk_ui::i18n::language(&core);
-    crate::gtk_ui::i18n::set_language(lang);
 
     let trailer_popup = TrailerPopup::new(
         core.clone(),
@@ -946,7 +935,23 @@ pub fn activate(app: &Application) {
                 }
             })
         },
-        lang,
+        {
+            let app_slot = app_slot.clone();
+            Rc::new(move || {
+                let state = app_slot.borrow().clone();
+                if let Some(state) = state {
+                    state.on_language_changed();
+                }
+            })
+        },
+        {
+            let app_slot = app_slot.clone();
+            Rc::new(move |changed: &[String]| {
+                if let Some(state) = app_slot.borrow().clone() {
+                    state.apply_sync_changes(changed);
+                }
+            })
+        },
     );
     let folder = FolderScreen::new(
         core.clone(),
@@ -1043,9 +1048,9 @@ pub fn activate(app: &Application) {
         Rc::new(move || {
             let state = app_slot.borrow().clone();
             if let Some(state) = state {
-                state.profiles.reload();
-                state.root.set_visible_child_name("profiles");
-                state.profiles.root.grab_focus();
+                state.profiles().reload();
+                state.root().set_visible_child_name("profiles");
+                state.profiles().root.grab_focus();
                 state.ensure_sync_loop();
             }
         })
@@ -1104,27 +1109,76 @@ pub fn activate(app: &Application) {
     let window_root = gtk4::Overlay::new();
     window_root.set_child(Some(&root));
     window_root.add_overlay(&trailer_popup.root);
-    window.set_child(Some(&window_root));
+
+    Ui {
+        root,
+        window_root,
+        content,
+        sidebar,
+        home,
+        details,
+        search,
+        library,
+        livetv,
+        settings,
+        entity,
+        folder,
+        see_all,
+        servers_browse,
+        profiles,
+        welcome,
+        player_widget,
+        trailer_popup,
+    }
+}
+
+pub fn activate(app: &Application) {
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .title("Nuvio GTK4")
+        .default_width(1400)
+        .default_height(860)
+        .build();
+    window.add_css_class("app-root");
+    // Fill the whole monitor (including over the desktop dock) so the RTL sidebar's gear and
+    // profile avatar are never hidden. F11 / Escape restore the normal window.
+    let key_controller = gtk4::EventControllerKey::new();
+    key_controller.connect_key_pressed(|controller, key, _code, _state| {
+        let Some(window) = controller
+            .widget()
+            .and_then(|widget| widget.downcast::<gtk4::Window>().ok())
+        else {
+            return glib::Propagation::Proceed;
+        };
+        match key {
+            gtk4::gdk::Key::F11 => toggle_fullscreen(&window),
+            gtk4::gdk::Key::Escape if window.is_fullscreen() => leave_fullscreen(&window),
+            _ => {}
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(key_controller);
+
+    // Load the active profile's interface language before building any widget: the player,
+    // sidebar and screens capture translated text at construction time.
+    let core = AppCore::new();
+    let _ = crate::gtk_ui::i18n::sync_language_from_profile(&core);
+
+    let session: Rc<RefCell<Option<PlayerSession>>> = Rc::new(RefCell::new(None));
+    // The widget callbacks are created before `GtkApp`; they reach it through this slot.
+    let app_slot: Rc<RefCell<Option<Rc<GtkApp>>>> = Rc::new(RefCell::new(None));
+
+    let ui = Rc::new(build_ui(core.clone(), session.clone(), app_slot.clone()));
+    window.set_child(Some(&ui.window_root));
 
     let state = Rc::new(GtkApp {
         window: window.clone(),
-        root: root.clone(),
-        content: content.clone(),
-        sidebar: sidebar.clone(),
-        home: home.clone(),
-        details: details.clone(),
-        search: search.clone(),
-        library: library.clone(),
-        livetv: livetv.clone(),
-        settings: settings.clone(),
-        entity: entity.clone(),
-        folder: folder.clone(),
-        see_all: see_all.clone(),
-        servers_browse: servers_browse.clone(),
-        profiles: profiles.clone(),
+        ui: RefCell::new(ui),
+        app_slot: app_slot.clone(),
         history: RefCell::new(Vec::new()),
-        player_widget,
-        trailer_popup,
+        rebuild_pending: Cell::new(false),
+        rebuild_reset_to_home: Cell::new(false),
+        snapshot_tx: Arc::new(Mutex::new(None)),
         trailer_request: Cell::new(0),
         trailer_retry: RefCell::new(None),
         core: core.clone(),
@@ -1168,6 +1222,31 @@ pub fn activate(app: &Application) {
     });
     *app_slot.borrow_mut() = Some(state.clone());
     {
+        // Missing manifests load in the background (fast start from the disk copy); when one
+        // arrives, refresh the addon-based screens on the GTK thread.
+        let state = state.clone();
+        ADDON_REFRESH_NOTIFY.with(|slot| {
+            *slot.borrow_mut() = Some(Rc::new(move || state.on_addons_refreshed()));
+        });
+        let refresher_core = core.clone();
+        nuvio_app::services::addons::set_refresher(Box::new(move |urls| {
+            let core = refresher_core.clone();
+            let runtime = core.runtime.handle().clone();
+            runtime.spawn(async move {
+                core.addons
+                    .refresh_from_network(urls, || {
+                        glib::MainContext::default().invoke(|| {
+                            let notify = ADDON_REFRESH_NOTIFY.with(|slot| slot.borrow().clone());
+                            if let Some(notify) = notify {
+                                notify();
+                            }
+                        });
+                    })
+                    .await;
+            });
+        }));
+    }
+    {
         // Spatial keyboard navigation and the desktop shortcuts, as the web `input/navigation.ts`:
         // arrows move the focus, Ctrl+K searches, Ctrl+B reaches the rail, Ctrl+Tab cycles tabs,
         // Escape leaves details/folders. The player keeps its own keys.
@@ -1185,8 +1264,8 @@ pub fn activate(app: &Application) {
     {
         let state = state.clone();
         window.connect_close_request(move |_| {
-            state.trailer_popup.stop();
-            state.livetv.stop_preview();
+            state.trailer_popup().stop();
+            state.livetv().stop_preview();
             state.close_player();
             glib::Propagation::Proceed
         });
@@ -1200,33 +1279,49 @@ pub fn activate(app: &Application) {
         state.profile_selected();
         if std::env::var_os("NUVIO_GTK_OPEN_PLUGINS").is_some() {
             state.navigate(NavRoute::Settings);
-            state.settings.show_page("plugins");
+            state.settings().show_page("plugins");
         }
         if std::env::var_os("NUVIO_GTK_OPEN_LIVE").is_some() {
             state.navigate(NavRoute::LiveTv);
             if std::env::var_os("NUVIO_GTK_OPEN_MOVIES").is_some() {
-                state.livetv.show_section(Section::Movies);
+                state.livetv().show_section(Section::Movies);
             } else if std::env::var_os("NUVIO_GTK_OPEN_SERIES").is_some() {
-                state.livetv.show_section(Section::Series);
+                state.livetv().show_section(Section::Series);
             } else if std::env::var_os("NUVIO_GTK_OPEN_MATCHES").is_some() {
                 let state = state.clone();
-                glib::timeout_add_seconds_local_once(12, move || state.livetv.open_matches());
+                glib::timeout_add_seconds_local_once(12, move || state.livetv().open_matches());
             }
         }
     } else if welcome_needed {
-        root.set_visible_child_name("welcome");
-        welcome.root.grab_focus();
+        state.root().set_visible_child_name("welcome");
+        state.welcome().root.grab_focus();
     } else if let Some(index) = core.locked_active() {
-        profiles.reload();
-        profiles.show_pin_for(index);
-        root.set_visible_child_name("profiles");
-        profiles.root.grab_focus();
+        state.profiles().reload();
+        state.profiles().show_pin_for(index);
+        state.root().set_visible_child_name("profiles");
+        state.profiles().root.grab_focus();
     } else {
-        profiles.reload();
-        root.set_visible_child_name("profiles");
-        profiles.root.grab_focus();
+        state.profiles().reload();
+        state.root().set_visible_child_name("profiles");
+        state.profiles().root.grab_focus();
     }
 
+    // Play the intro only once the window is on screen: starting it before the first map can
+    // finish while the compositor is still showing the window, leaving only the final frame
+    // (or nothing) to be seen, especially on a cold start with many profiles/avatars.
+    {
+        let overlay = state.ui().window_root.clone();
+        let started = Rc::new(Cell::new(false));
+        window.connect_map(move |_| {
+            if started.replace(true) {
+                return;
+            }
+            let overlay = overlay.clone();
+            glib::timeout_add_local_once(Duration::from_millis(16), move || {
+                crate::gtk_ui::launch::play(&overlay);
+            });
+        });
+    }
     window.present();
     // Open as a normal installed desktop app: maximise into the work area but keep the window
     // decorations and the dock/taskbar, like the original Nuvio. F11 still toggles true fullscreen.
@@ -1296,6 +1391,8 @@ pub fn activate(app: &Application) {
         });
     }
 
+    state.schedule_language_settings_test();
+    state.schedule_language_profiles_test();
     if let Some(path) = std::env::var_os("NUVIO_GTK_TEST_FILE").map(PathBuf::from) {
         let state = state.clone();
         glib::timeout_add_local_once(Duration::from_millis(300), move || {
@@ -1307,6 +1404,364 @@ pub fn activate(app: &Application) {
 }
 
 impl GtkApp {
+    fn ui(&self) -> Rc<Ui> {
+        self.ui.borrow().clone()
+    }
+
+    fn root(&self) -> Stack {
+        self.ui().root.clone()
+    }
+
+    fn content(&self) -> Stack {
+        self.ui().content.clone()
+    }
+
+    fn sidebar(&self) -> Rc<Sidebar> {
+        self.ui().sidebar.clone()
+    }
+
+    fn home(&self) -> Rc<HomeScreen> {
+        self.ui().home.clone()
+    }
+
+    fn details(&self) -> Rc<DetailsScreen> {
+        self.ui().details.clone()
+    }
+
+    fn search(&self) -> Rc<SearchScreen> {
+        self.ui().search.clone()
+    }
+
+    fn library(&self) -> Rc<LibraryScreen> {
+        self.ui().library.clone()
+    }
+
+    fn livetv(&self) -> Rc<LiveTvScreen> {
+        self.ui().livetv.clone()
+    }
+
+    fn settings(&self) -> Rc<SettingsScreen> {
+        self.ui().settings.clone()
+    }
+
+    fn entity(&self) -> Rc<EntityScreen> {
+        self.ui().entity.clone()
+    }
+
+    fn folder(&self) -> Rc<FolderScreen> {
+        self.ui().folder.clone()
+    }
+
+    fn see_all(&self) -> Rc<SeeAllScreen> {
+        self.ui().see_all.clone()
+    }
+
+    fn servers_browse(&self) -> Rc<ServersBrowseScreen> {
+        self.ui().servers_browse.clone()
+    }
+
+    fn profiles(&self) -> Rc<ProfilesScreen> {
+        self.ui().profiles.clone()
+    }
+
+    fn welcome(&self) -> Rc<WelcomeScreen> {
+        self.ui().welcome.clone()
+    }
+
+    fn player_widget(&self) -> FullPlayerWidget {
+        self.ui().player_widget.clone()
+    }
+
+    fn trailer_popup(&self) -> TrailerPopup {
+        self.ui().trailer_popup.clone()
+    }
+
+    /// The Settings → Language switcher already stored the choice and called `set_language`.
+    /// Rebuild the whole widget tree on the next idle turn, after the dropdown's own signal
+    /// emission has returned.
+    fn on_language_changed(self: &Rc<Self>) {
+        self.schedule_ui_rebuild(false);
+    }
+
+    fn schedule_ui_rebuild(self: &Rc<Self>, reset_to_home: bool) {
+        if reset_to_home {
+            self.rebuild_reset_to_home.set(true);
+        }
+        if self.rebuild_pending.replace(true) {
+            return;
+        }
+        let state = self.clone();
+        glib::idle_add_local_once(move || {
+            state.rebuild_pending.set(false);
+            let reset = state.rebuild_reset_to_home.replace(false);
+            state.rebuild_ui(reset);
+        });
+    }
+
+    fn refresh_sidebar_profile(&self) {
+        if let Ok(profiles) = self.core.app_store.profiles() {
+            if let Some(profile) = profiles.get(profiles.active) {
+                self.sidebar().set_profile(profile);
+            }
+        }
+    }
+
+    /// Replaces the complete widget tree in the active language while carrying over navigation
+    /// state and, when a video is playing, the same mpv session.
+    fn rebuild_ui(self: &Rc<Self>, reset_to_home: bool) {
+        let old_ui = self.ui();
+        self.trailer_popup().stop();
+        self.livetv().stop_preview();
+
+        let old_root = old_ui.root.visible_child_name().map(|name| name.to_string());
+        let saved_page = self.current_page();
+        let saved_history = self.history.borrow().clone();
+        let saved_settings_page = old_ui.settings.current_page();
+        let saved_settings_group = old_ui.settings.current_group();
+        let saved_livetv_section = matches!(&saved_page, Page::Route(NavRoute::LiveTv))
+            .then(|| old_ui.livetv.current_section());
+        let was_pip = self.pip_window.borrow().is_some();
+        let has_session = self.session.borrow().is_some();
+        let player_state = has_session.then(|| old_ui.player_widget.export_state());
+        let video_track = if has_session {
+            selected_video_track(&self.session)
+        } else {
+            None
+        };
+        let attach_info = self.attach_info.borrow().clone();
+
+        // Release mpv's GL render context from the old widget before its surface is torn down.
+        old_ui.player_widget.detach_mpv();
+        old_ui.player_widget.dispose();
+        if was_pip && old_ui.player_widget.root.parent().is_some() {
+            // Keep the PiP window alive and swap in the rebuilt widget below.
+            old_ui.player_widget.root.unparent();
+        }
+
+        let new_ui = Rc::new(build_ui(
+            self.core.clone(),
+            self.session.clone(),
+            self.app_slot.clone(),
+        ));
+        // The saved group must be in place before `navigate(Settings)` builds the nav list.
+        if !reset_to_home {
+            new_ui.settings.set_open_group(saved_settings_group.as_deref());
+        }
+        *self.ui.borrow_mut() = new_ui.clone();
+        self.window.set_child(Some(&new_ui.window_root));
+        self.refresh_sidebar_profile();
+
+        if has_session {
+            let (tx, rx) = mpsc::channel::<PlayerSnapshot>();
+            if let Ok(mut slot) = self.snapshot_tx.lock() {
+                *slot = Some(tx.clone());
+            }
+            if let Some(state) = player_state {
+                new_ui.player_widget.restore_state(state);
+            }
+            new_ui.player_widget.push_snapshots(rx);
+            let latest = self
+                .last
+                .borrow()
+                .lock()
+                .ok()
+                .map(|snapshot| snapshot.clone());
+            if let Some(snapshot) = latest {
+                let _ = tx.send(snapshot);
+            }
+        } else if let Ok(mut slot) = self.snapshot_tx.lock() {
+            *slot = None;
+        }
+
+        if reset_to_home {
+            self.apply_selected_profile_ui();
+            return;
+        }
+
+        let root_name = old_root.as_deref().unwrap_or("shell");
+        match root_name {
+            "player" if has_session && !was_pip => {
+                // Restore the page underneath too, so closing the player returns to it.
+                self.restore_content_page(
+                    &saved_page,
+                    saved_settings_page.as_deref(),
+                    saved_settings_group.as_deref(),
+                    saved_livetv_section,
+                );
+                *self.history.borrow_mut() = saved_history;
+                new_ui.root.set_visible_child_name("player");
+                if let Some((lib, handle)) = attach_info {
+                    let session = self.session.clone();
+                    new_ui.player_widget.attach_mpv(lib, handle, move || {
+                        restore_video_track(&session, video_track);
+                    });
+                }
+                new_ui.player_widget.root.grab_focus();
+            }
+            "profiles" => {
+                new_ui.profiles.reload();
+                new_ui.root.set_visible_child_name("profiles");
+                new_ui.profiles.root.grab_focus();
+            }
+            "welcome" => {
+                new_ui.root.set_visible_child_name("welcome");
+                new_ui.welcome.root.grab_focus();
+            }
+            _ => {
+                new_ui.root.set_visible_child_name("shell");
+                self.restore_content_page(
+                    &saved_page,
+                    saved_settings_page.as_deref(),
+                    saved_settings_group.as_deref(),
+                    saved_livetv_section,
+                );
+                *self.history.borrow_mut() = saved_history;
+                if was_pip && has_session {
+                    if let Some((lib, handle)) = attach_info {
+                        self.attach_pip_to_existing_window(
+                            new_ui.root.clone(),
+                            lib,
+                            handle,
+                            video_track,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Moves the rebuilt player widget into the still-open PiP window, keeping the same mpv
+    /// session and the main window on the page behind it.
+    fn attach_pip_to_existing_window(
+        self: &Rc<Self>,
+        root: Stack,
+        lib: PathBuf,
+        handle: *mut std::ffi::c_void,
+        video_track: Option<String>,
+    ) {
+        let widget = self.player_widget();
+        if widget.root.parent().is_some() {
+            root.remove(&widget.root);
+        }
+        root.set_visible_child_name("shell");
+        if let Some(window) = self.pip_window.borrow().clone() {
+            window.set_child(Some(&widget.root));
+        }
+        let session = self.session.clone();
+        widget.attach_mpv(lib, handle, move || {
+            restore_video_track(&session, video_track);
+        });
+        widget.root.grab_focus();
+    }
+
+    fn restore_content_page(
+        self: &Rc<Self>,
+        page: &Page,
+        settings_page: Option<&str>,
+        settings_group: Option<&str>,
+        livetv_section: Option<Section>,
+    ) {
+        match page {
+            Page::Route(NavRoute::Settings) => {
+                let settings = self.settings();
+                settings.set_open_group(settings_group);
+                self.navigate(NavRoute::Settings);
+                if let Some(page) = settings_page {
+                    if settings.has_page(page) {
+                        settings.show_page(page);
+                    }
+                }
+            }
+            Page::Route(route) => {
+                self.navigate(*route);
+                if *route == NavRoute::LiveTv {
+                    if let Some(section) = livetv_section {
+                        self.livetv().show_section(section);
+                    }
+                }
+            }
+            other => self.restore_page(other.clone()),
+        }
+    }
+
+    fn apply_selected_profile_ui(self: &Rc<Self>) {
+        self.refresh_sidebar_profile();
+        // Screens cache the previous profile's data; reload them on their next visit.
+        self.library().invalidate();
+        self.livetv().invalidate();
+        self.search().invalidate();
+        self.settings().invalidate();
+        self.home().invalidate();
+        self.history.borrow_mut().clear();
+        self.root().set_visible_child_name("shell");
+        self.navigate(NavRoute::Home);
+    }
+
+    /// The manifest list changed in the background: drop addon-based caches and update the
+    /// screen the user is looking at if it depends on them (Home, Details).
+    fn on_addons_refreshed(self: &Rc<Self>) {
+        self.library().invalidate();
+        self.livetv().invalidate();
+        self.search().invalidate();
+        self.home().invalidate();
+        if self.root().visible_child_name().as_deref() == Some("shell") {
+            match self.content().visible_child_name().as_deref() {
+                Some("home") => self.home().reload(),
+                Some("details") => {
+                    if let Some((content_type, id)) = self.details().open_args() {
+                        self.details().open(&content_type, &id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Applies the entity kinds a sync run changed to the on-screen caches (like the desktop's
+    /// `sync-applied` event): addons/profiles re-read the addon list, library data refreshes
+    /// Library and Home, and Home layout/collections/addon changes rebuild Home on the next
+    /// visit — or right away when Home is the page on screen.
+    fn apply_sync_changes(self: &Rc<Self>, changed: &[String]) {
+        let has = |key: &str| changed.iter().any(|k| k == key);
+        let addons_changed = has("addons") || has("profiles");
+        if addons_changed {
+            self.core.addons.invalidate();
+            // The account may have created or renamed profiles: refresh the gate and the
+            // sidebar without waiting for the next launch.
+            self.core.lock_if_protected();
+            self.profiles().reload();
+            self.refresh_profiles_ui();
+            self.library().invalidate();
+            self.livetv().invalidate();
+            self.search().invalidate();
+            self.home().invalidate();
+        }
+        if has("library") || has("progress") || has("watched") {
+            self.library().invalidate();
+            self.home().invalidate();
+        }
+        if has("home") || has("collections") {
+            self.home().invalidate();
+        }
+        if has("settings") && crate::gtk_ui::i18n::sync_language_from_profile(&self.core) {
+            self.schedule_ui_rebuild(false);
+            return;
+        }
+        let home_affected = addons_changed
+            || has("home")
+            || has("collections")
+            || has("library")
+            || has("progress")
+            || has("watched")
+            || has("settings");
+        if home_affected
+            && self.root().visible_child_name().as_deref() == Some("shell")
+            && self.content().visible_child_name().as_deref() == Some("home")
+        {
+            self.home().reload();
+        }
+    }
+
     fn profile_selected(self: &Rc<Self>) {
         self.ensure_sync_loop();
         // Everything loaded from the old profile must go with it. `AddonContext` caches the
@@ -1316,24 +1771,14 @@ impl GtkApp {
         self.close_player();
         self.core.addons.invalidate();
         self.core.streams.clear();
-        let profile = self
-            .core
-            .app_store
-            .profiles()
-            .ok()
-            .and_then(|profiles| profiles.get(profiles.active).cloned());
-        if let Some(profile) = profile {
-            self.sidebar.set_profile(&profile);
+        // The interface language belongs to the active profile: read its saved choice and
+        // rebuild the UI in it before showing the new profile, without touching other profiles.
+        let language_changed = crate::gtk_ui::i18n::sync_language_from_profile(&self.core);
+        if language_changed {
+            self.schedule_ui_rebuild(true);
+        } else {
+            self.apply_selected_profile_ui();
         }
-        // Screens cache the previous profile's data; reload them on their next visit.
-        self.library.invalidate();
-        self.livetv.invalidate();
-        self.search.invalidate();
-        self.settings.invalidate();
-        self.home.invalidate();
-        self.history.borrow_mut().clear();
-        self.root.set_visible_child_name("shell");
-        self.navigate(NavRoute::Home);
         // The desktop client syncs on every switch: pull the newly selected profile's
         // account data instead of waiting for the five-minute timer.
         self.request_sync();
@@ -1345,7 +1790,9 @@ impl GtkApp {
             return;
         }
         let state = self.clone();
-        glib::timeout_add_seconds_local_once(8, move || state.sync_once());
+        // Short delay so the first paint finishes, but the account's data is not held back
+        // 8 seconds behind the UI.
+        glib::timeout_add_seconds_local_once(2, move || state.sync_once());
         let state = self.clone();
         glib::timeout_add_seconds_local(300, move || {
             state.sync_once();
@@ -1384,30 +1831,7 @@ impl GtkApp {
                     .map_err(|error| error.to_string())
             },
             move |result| match result {
-                Ok(report) => {
-                    if report
-                        .changed
-                        .iter()
-                        .any(|key| key == "addons" || key == "profiles")
-                    {
-                        state.core.addons.invalidate();
-                        // The account may have created or renamed profiles: refresh the gate and
-                        // the sidebar without waiting for the next launch.
-                        state.core.lock_if_protected();
-                        state.profiles.reload();
-                        state.refresh_profiles_ui();
-                    }
-                    if report
-                        .changed
-                        .iter()
-                        .any(|key| key == "library" || key == "progress" || key == "watched")
-                    {
-                        state.library.invalidate();
-                        // Rebuilt on the next visit: reloading now would reset the scroll
-                        // position of a Home the user is reading (sync runs every 5 minutes).
-                        state.home.invalidate();
-                    }
-                }
+                Ok(report) => state.apply_sync_changes(&report.changed),
                 Err(error) => {
                     if !confirm_link && state.core.account.status().state == "needsReview" {
                         state.ask_sync_link();
@@ -1441,18 +1865,18 @@ impl GtkApp {
     }
 
     fn navigate(self: &Rc<Self>, route: NavRoute) {
-        self.content.set_visible_child_name(route.stack_name());
-        self.sidebar.set_active(route);
+        self.content().set_visible_child_name(route.stack_name());
+        self.sidebar().set_active(route);
         // Expensive screens load the first time they are opened, not at app start.
         match route {
-            NavRoute::LiveTv => self.livetv.ensure_loaded(),
-            _ => self.livetv.stop_preview(),
+            NavRoute::LiveTv => self.livetv().ensure_loaded(),
+            _ => self.livetv().stop_preview(),
         }
         match route {
-            NavRoute::Home => self.home.ensure_loaded(),
-            NavRoute::Search => self.search.ensure_loaded(),
-            NavRoute::Library => self.library.ensure_loaded(),
-            NavRoute::Settings => self.settings.ensure_open(),
+            NavRoute::Home => self.home().ensure_loaded(),
+            NavRoute::Search => self.search().ensure_loaded(),
+            NavRoute::Library => self.library().ensure_loaded(),
+            NavRoute::Settings => self.settings().ensure_open(),
             _ => {}
         }
     }
@@ -1466,7 +1890,7 @@ impl GtkApp {
             NavRoute::Library,
             NavRoute::Settings,
         ];
-        let current = self.content.visible_child_name();
+        let current = self.content().visible_child_name();
         let position = current
             .as_deref()
             .and_then(|name| TABS.iter().position(|route| route.stack_name() == name));
@@ -1478,7 +1902,7 @@ impl GtkApp {
         let route = TABS[next];
         self.history.borrow_mut().clear();
         self.navigate(route);
-        self.sidebar.focus_route(route);
+        self.sidebar().focus_route(route);
     }
 
     /// One pass over the keyboard: shortcuts first, then the spatial arrow navigation. Returns
@@ -1491,11 +1915,11 @@ impl GtkApp {
     ) -> glib::Propagation {
         use crate::gtk_ui::keynav;
         use gtk4::gdk::ModifierType;
-        if self.trailer_popup.is_open() {
+        if self.trailer_popup().is_open() {
             match key {
                 gtk4::gdk::Key::Escape => {
-                    if self.trailer_popup.is_fullscreen() {
-                        self.trailer_popup.toggle_fullscreen();
+                    if self.trailer_popup().is_fullscreen() {
+                        self.trailer_popup().toggle_fullscreen();
                     } else {
                         self.close_trailer();
                     }
@@ -1503,29 +1927,29 @@ impl GtkApp {
                 }
                 gtk4::gdk::Key::space | gtk4::gdk::Key::Return | gtk4::gdk::Key::k
                 | gtk4::gdk::Key::K => {
-                    self.trailer_popup.toggle_pause();
+                    self.trailer_popup().toggle_pause();
                     return glib::Propagation::Stop;
                 }
                 gtk4::gdk::Key::Left => {
-                    self.trailer_popup.seek_relative(-5.0);
+                    self.trailer_popup().seek_relative(-5.0);
                     return glib::Propagation::Stop;
                 }
                 gtk4::gdk::Key::Right => {
-                    self.trailer_popup.seek_relative(5.0);
+                    self.trailer_popup().seek_relative(5.0);
                     return glib::Propagation::Stop;
                 }
                 gtk4::gdk::Key::m | gtk4::gdk::Key::M => {
-                    self.trailer_popup.toggle_mute();
+                    self.trailer_popup().toggle_mute();
                     return glib::Propagation::Stop;
                 }
                 gtk4::gdk::Key::f | gtk4::gdk::Key::F => {
-                    self.trailer_popup.toggle_fullscreen();
+                    self.trailer_popup().toggle_fullscreen();
                     return glib::Propagation::Stop;
                 }
                 _ => return glib::Propagation::Proceed,
             }
         }
-        let root = self.root.visible_child_name();
+        let root = self.root().visible_child_name();
         if self.pip_window.borrow().is_some()
             && matches!(key, gtk4::gdk::Key::p | gtk4::gdk::Key::P)
             && !keynav::keeps_arrows(&self.window)
@@ -1548,12 +1972,12 @@ impl GtkApp {
             match key {
                 gtk4::gdk::Key::k | gtk4::gdk::Key::K => {
                     self.navigate(NavRoute::Search);
-                    self.search.focus_entry();
+                    self.search().focus_entry();
                     keynav::keyboard_input(&self.window);
                     return glib::Propagation::Stop;
                 }
                 gtk4::gdk::Key::b | gtk4::gdk::Key::B => {
-                    self.sidebar.focus_first();
+                    self.sidebar().focus_first();
                     keynav::keyboard_input(&self.window);
                     return glib::Propagation::Stop;
                 }
@@ -1569,7 +1993,7 @@ impl GtkApp {
         if key == gtk4::gdk::Key::Escape {
             // Fullscreen keeps Escape for itself (the window controller below).
             if shell && !self.window.is_fullscreen() {
-                let name = self.content.visible_child_name();
+                let name = self.content().visible_child_name();
                 if matches!(
                     name.as_deref(),
                     Some("details" | "entity" | "folder" | "see_all" | "servers_browse")
@@ -1588,16 +2012,16 @@ impl GtkApp {
         if keynav::keeps_arrows(&self.window) {
             return glib::Propagation::Proceed;
         }
-        let Some(reference) = self.root.visible_child() else {
+        let Some(reference) = self.root().visible_child() else {
             return glib::Propagation::Proceed;
         };
         let content = if shell {
-            self.content.visible_child()
+            self.content().visible_child()
         } else {
             None
         };
         let sidebar = if shell {
-            Some(self.sidebar.root.clone().upcast::<gtk4::Widget>())
+            Some(self.sidebar().root.clone().upcast::<gtk4::Widget>())
         } else {
             None
         };
@@ -1616,16 +2040,16 @@ impl GtkApp {
     }
 
     fn show_profiles(&self) {
-        self.profiles.reload();
-        self.root.set_visible_child_name("profiles");
-        self.profiles.root.grab_focus();
+        self.profiles().reload();
+        self.root().set_visible_child_name("profiles");
+        self.profiles().root.grab_focus();
     }
 
     /// The sidebar avatar opens the web's profile popover (switch / manage), not the full gate.
     fn show_profile_menu(self: &Rc<Self>) {
         let popover = gtk4::Popover::new();
         popover.add_css_class("profile-menu");
-        popover.set_parent(self.sidebar.profile_button());
+        popover.set_parent(self.sidebar().profile_button());
 
         let content = GtkBox::new(Orientation::Vertical, 2);
         content.set_direction(crate::gtk_ui::i18n::text_direction());
@@ -1809,10 +2233,10 @@ impl GtkApp {
     }
 
     fn refresh_profiles_ui(&self) {
-        self.profiles.reload();
+        self.profiles().reload();
         if let Ok(profiles) = self.core.app_store.profiles() {
             if let Some(profile) = profiles.get(profiles.active) {
-                self.sidebar.set_profile(profile);
+                self.sidebar().set_profile(profile);
             }
         }
     }
@@ -1840,7 +2264,7 @@ impl GtkApp {
             .contains(&index);
         if profile.pin_enabled && !unlocked {
             self.show_profiles();
-            self.profiles.show_pin_for(index);
+            self.profiles().show_pin_for(index);
             return;
         }
         match self.core.app_store.set_active_profile(index) {
@@ -1913,6 +2337,7 @@ impl GtkApp {
         self.open_player(request, title, None, test_subtitle, false)?;
         self.schedule_cycle(path);
         self.schedule_pip_test();
+        self.schedule_language_playback_test();
         // Test hook: run the automatic-at-load sync as if an addon subtitle had just loaded.
         if std::env::var_os("NUVIO_GTK_TEST_AUTOSYNC").is_some() {
             let state = self.clone();
@@ -1920,7 +2345,7 @@ impl GtkApp {
         }
 
         if diag_enabled() {
-            let widget = self.player_widget.clone();
+            let widget = self.player_widget();
             let session = self.session.clone();
             glib::timeout_add_seconds_local_once(2, move || {
                 widget.probe_frame();
@@ -1944,25 +2369,25 @@ impl GtkApp {
 
     /// The page the content stack is showing right now, with the arguments needed to rebuild it.
     fn current_page(&self) -> Page {
-        match self.content.visible_child_name().as_deref() {
-            Some("details") => match self.details.open_args() {
+        match self.content().visible_child_name().as_deref() {
+            Some("details") => match self.details().open_args() {
                 Some((content_type, id)) => Page::Details { content_type, id },
                 None => Page::Route(NavRoute::Home),
             },
             Some("entity") => {
-                let (kind, id, name) = self.entity.open_args();
+                let (kind, id, name) = self.entity().open_args();
                 Page::Entity { kind, id, name }
             }
-            Some("folder") => match self.folder.open_args() {
+            Some("folder") => match self.folder().open_args() {
                 Some((collection, folder)) => Page::Folder { collection, folder },
                 None => Page::Route(NavRoute::Home),
             },
             Some("see_all") => {
-                let (title, key) = self.see_all.open_args();
+                let (title, key) = self.see_all().open_args();
                 Page::SeeAll { title, key }
             }
             Some("servers_browse") => {
-                let (connection_id, name) = self.servers_browse.open_args();
+                let (connection_id, name) = self.servers_browse().open_args();
                 Page::ServersBrowse {
                     connection_id,
                     name,
@@ -1997,27 +2422,27 @@ impl GtkApp {
         match page {
             Page::Route(route) => self.navigate(route),
             Page::Details { content_type, id } => {
-                self.content.set_visible_child_name("details");
-                self.details.open(&content_type, &id);
+                self.content().set_visible_child_name("details");
+                self.details().open(&content_type, &id);
             }
             Page::Entity { kind, id, name } => {
-                self.content.set_visible_child_name("entity");
-                self.entity.open(kind, id, name);
+                self.content().set_visible_child_name("entity");
+                self.entity().open(kind, id, name);
             }
             Page::Folder { collection, folder } => {
-                self.content.set_visible_child_name("folder");
-                self.folder.open(collection, folder);
+                self.content().set_visible_child_name("folder");
+                self.folder().open(collection, folder);
             }
             Page::SeeAll { title, key } => {
-                self.content.set_visible_child_name("see_all");
-                self.see_all.open(&title, &key);
+                self.content().set_visible_child_name("see_all");
+                self.see_all().open(&title, &key);
             }
             Page::ServersBrowse {
                 connection_id,
                 name,
             } => {
-                self.content.set_visible_child_name("servers_browse");
-                self.servers_browse.open(&connection_id, &name);
+                self.content().set_visible_child_name("servers_browse");
+                self.servers_browse().open(&connection_id, &name);
             }
         }
     }
@@ -2032,14 +2457,14 @@ impl GtkApp {
 
     fn open_see_all(self: &Rc<Self>, title: &str, key: &str) {
         self.push_history();
-        self.content.set_visible_child_name("see_all");
-        self.see_all.open(title, key);
+        self.content().set_visible_child_name("see_all");
+        self.see_all().open(title, key);
     }
 
     fn open_servers_browse(self: &Rc<Self>, connection_id: &str, name: &str) {
         self.push_history();
-        self.content.set_visible_child_name("servers_browse");
-        self.servers_browse.open(connection_id, name);
+        self.content().set_visible_child_name("servers_browse");
+        self.servers_browse().open(connection_id, name);
     }
 
     /// Resolves a `srv1:` server card into a playable stream and plays it (the web
@@ -2112,6 +2537,7 @@ impl GtkApp {
                         provider_name: Some(connection_id.clone()),
                         last_stream_title: None,
                         original_title: None,
+                        imdb_id: None,
                     };
                     state.play_entry(entry, item);
                 }
@@ -2129,14 +2555,14 @@ impl GtkApp {
         folder: nuvio_app::services::collections::FolderView,
     ) {
         self.push_history();
-        self.content.set_visible_child_name("folder");
-        self.folder.open(collection, folder);
+        self.content().set_visible_child_name("folder");
+        self.folder().open(collection, folder);
     }
 
     fn open_entity(&self, kind: &str, id: i64, name: &str) {
         self.push_history();
-        self.content.set_visible_child_name("entity");
-        self.entity.open(kind.to_string(), id, name.to_string());
+        self.content().set_visible_child_name("entity");
+        self.entity().open(kind.to_string(), id, name.to_string());
     }
 
     fn open_details(&self, content_type: &str, id: &str) {
@@ -2144,8 +2570,8 @@ impl GtkApp {
             return;
         }
         self.push_history();
-        self.content.set_visible_child_name("details");
-        self.details.open(content_type, id);
+        self.content().set_visible_child_name("details");
+        self.details().open(content_type, id);
     }
 
     fn play_trailer(self: &Rc<Self>, trailer: MetaTrailer, content_title: String) {
@@ -2159,7 +2585,7 @@ impl GtkApp {
             kind.to_string()
         };
         let display_name = crate::gtk_ui::trailer_popup::trailer_display_name(&trailer);
-        self.trailer_popup
+        self.trailer_popup()
             .open(&header_type, &display_name, &content_title);
         let direct = trailer.url.clone();
         let key = trailer.key.clone();
@@ -2188,14 +2614,14 @@ impl GtkApp {
                             video: playback::video_config(&state.core, false),
                             audio_url,
                         };
-                        if let Err(error) = state.trailer_popup.play(request) {
+                        if let Err(error) = state.trailer_popup().play(request) {
                             state
-                                .trailer_popup
+                                .trailer_popup()
                                 .show_error(&crate::gtk_ui::i18n::localize(&error));
                         }
                     }
                     Err(error) => state
-                        .trailer_popup
+                        .trailer_popup()
                         .show_error(&crate::gtk_ui::i18n::localize(&error)),
                 }
             },
@@ -2215,8 +2641,8 @@ impl GtkApp {
     }
 
     fn close_trailer(&self) {
-        if self.trailer_popup.is_open() {
-            self.trailer_popup.close();
+        if self.trailer_popup().is_open() {
+            self.trailer_popup().close();
         } else {
             self.on_trailer_closed();
         }
@@ -2249,6 +2675,7 @@ impl GtkApp {
             provider_name: Some(channel.addon_name.clone()),
             last_stream_title: None,
             original_title: None,
+            imdb_id: None,
         });
     }
 
@@ -2404,11 +2831,10 @@ impl GtkApp {
             return;
         };
         self.subtitle_searching.set(true);
-        self.player_widget
+        self.player_widget()
             .set_subtitle_search_status(&t("جارٍ البحث عن الترجمات في الإضافات…"));
         let core = self.core.clone();
         let session = self.subtitle_session.get();
-        let widget = self.player_widget.clone();
         let state = self.clone();
         run_blocking(
             "nuvio-subtitle-search",
@@ -2453,7 +2879,7 @@ impl GtkApp {
                                 target: SubtitleTarget::Addon(option.index),
                             })
                             .collect();
-                        widget.set_subtitle_choices(choices);
+                        state.player_widget().set_subtitle_choices(choices);
                         let status = if list.addons == 0 {
                             t("لا توجد إضافات ترجمة مفعّلة.")
                         } else if list.options.is_empty() {
@@ -2461,12 +2887,14 @@ impl GtkApp {
                         } else {
                             String::new()
                         };
-                        widget.set_subtitle_search_status(&status);
+                        state.player_widget().set_subtitle_search_status(&status);
                     }
-                    Err(error) => widget.set_subtitle_search_status(&crate::gtk_ui::i18n::t_fmt(
-                        "تعذّر البحث عن الترجمات: {}",
-                        &[format!("{}", error)],
-                    )),
+                    Err(error) => state
+                        .player_widget()
+                        .set_subtitle_search_status(&crate::gtk_ui::i18n::t_fmt(
+                            "تعذّر البحث عن الترجمات: {}",
+                            &[format!("{}", error)],
+                        )),
                 }
             },
         );
@@ -2475,7 +2903,7 @@ impl GtkApp {
     /// Downloads an addon subtitle and adds it to the playing session as an mpv track.
     fn load_subtitle(self: &Rc<Self>, index: usize) {
         let Some(chosen) = self.subtitle_found.borrow().get(index).cloned() else {
-            self.player_widget
+            self.player_widget()
                 .set_subtitle_search_status(&t("تعذّر العثور على هذه الترجمة."));
             return;
         };
@@ -2485,7 +2913,6 @@ impl GtkApp {
         let url = chosen.url.clone();
         let title = chosen.title.clone();
         let language = nuvio_app::services::playback::normalize_language(&chosen.language);
-        let widget = self.player_widget.clone();
         let state = self.clone();
         let cue_source = url.clone();
         run_blocking(
@@ -2537,12 +2964,16 @@ impl GtkApp {
                             return;
                         }
                     }
-                    widget.set_subtitle_search_status(&t("انتهت جلسة التشغيل."));
+                    state
+                        .player_widget()
+                        .set_subtitle_search_status(&t("انتهت جلسة التشغيل."));
                 }
-                Err(error) => widget.set_subtitle_search_status(&crate::gtk_ui::i18n::t_fmt(
-                    "تعذّر تحميل الترجمة: {}",
-                    &[format!("{}", error)],
-                )),
+                Err(error) => state
+                    .player_widget()
+                    .set_subtitle_search_status(&crate::gtk_ui::i18n::t_fmt(
+                        "تعذّر تحميل الترجمة: {}",
+                        &[format!("{}", error)],
+                    )),
             },
         );
     }
@@ -2612,6 +3043,7 @@ impl GtkApp {
             item.video_id.clone(),
             item.title.clone(),
             item.original_title.clone(),
+            item.imdb_id.clone(),
             year,
             item.season_number,
             item.episode_number,
@@ -2663,7 +3095,7 @@ impl GtkApp {
     /// Queues a stream for download (the desktop `download_from_stream` port): the same
     /// logical content is replaced, files removed, headers kept in Rust. Every kind that
     /// resolves to one file works: direct and debrid-resolved links download over HTTP,
-    /// pure torrents (Knaben's TB rows) through the P2P engine from their magnet, and
+    /// pure torrents (addon TB rows) through the P2P engine from their magnet, and
     /// Usenet/Easynews through their local relays.
     fn download_entry(self: &Rc<Self>, entry: StreamEntry, item: PlaybackItem) {
         use nuvio_app::services::downloads;
@@ -2781,6 +3213,10 @@ impl GtkApp {
         *self.video_url.borrow_mut() = Some(request.url.clone());
 
         let (tx, rx) = std::sync::mpsc::channel::<PlayerSnapshot>();
+        if let Ok(mut slot) = self.snapshot_tx.lock() {
+            *slot = Some(tx.clone());
+        }
+        let snapshot_tx_tick = self.snapshot_tx.clone();
         let last = Arc::new(Mutex::new(request_snapshot(session_id)));
         *self.last.borrow_mut() = last.clone();
         let diag = diag_enabled();
@@ -2847,7 +3283,11 @@ impl GtkApp {
                     snapshot.duration,
                 );
             }
-            let _ = tx.send(snapshot.clone());
+            if let Ok(guard) = snapshot_tx_tick.lock() {
+                if let Some(tx) = guard.as_ref() {
+                    let _ = tx.send(snapshot.clone());
+                }
+            }
             // Follow a multi-part sync map: keep the subtitle delay at the map's for this
             // position. This runs on mpv's event thread under the player crate's snapshot
             // lock, so it only reads the snapshot it was handed and executes on the core
@@ -3082,14 +3522,14 @@ impl GtkApp {
         if torrent {
             self.core.p2p_session.store(session_id, Ordering::SeqCst);
             let core = self.core.clone();
-            let widget = self.player_widget.clone();
+            let state = self.clone();
             glib::timeout_add_seconds_local(1, move || {
-                if !core.p2p.is_active() {
-                    widget.set_p2p_status(None);
+                if !core.p2p.is_active() || state.subtitle_session.get() != session_id {
+                    state.player_widget().set_p2p_status(None);
                     return glib::ControlFlow::Break;
                 }
                 let status = core.p2p.refresh();
-                widget.set_p2p_status(Some(crate::gtk_ui::i18n::t_fmt(
+                state.player_widget().set_p2p_status(Some(crate::gtk_ui::i18n::t_fmt(
                     "P2P: {} · أقران {} · ↓ {} KB/s · {}%",
                     &[
                         format!("{}", status.state),
@@ -3120,8 +3560,8 @@ impl GtkApp {
             });
             *self.live_poll_source.borrow_mut() = Some(source);
         }
-        self.player_widget.set_title(&title);
-        self.player_widget.push_snapshots(rx);
+        self.player_widget().set_title(&title);
+        self.player_widget().push_snapshots(rx);
         let player_arc = player.player().clone();
         if let Ok(mut slot) = self.sync_player.lock() {
             *slot = Some(player_arc.clone());
@@ -3147,7 +3587,7 @@ impl GtkApp {
             filename: nuvio_app::services::subtitles::filename_from_url(&request.url),
             own: Vec::new(),
         });
-        self.player_widget.clear_subtitle_menu();
+        self.player_widget().clear_subtitle_menu();
 
         // The profile's player settings (subtitle style, languages, resize, buffer) and the
         // automatic track choice once the tracks are known.
@@ -3160,7 +3600,7 @@ impl GtkApp {
         let device = nuvio_app::services::playback::device_languages();
         let audio = nuvio_app::services::playback::audio_targets(&settings, &device);
         let subtitles = nuvio_app::services::playback::subtitle_targets(&settings, &device);
-        self.player_widget
+        self.player_widget()
             .set_subtitle_settings(settings.subtitle.clone());
         let mut preferred: Vec<String> = [
             settings.preferred_subtitle_language.clone(),
@@ -3173,7 +3613,7 @@ impl GtkApp {
         .filter(|language| !language.is_empty())
         .collect();
         preferred.extend(device.iter().cloned());
-        self.player_widget.set_preferred_languages(preferred);
+        self.player_widget().set_preferred_languages(preferred);
         let font =
             nuvio_app::services::fonts::mpv_font(&self.core.app_store, &settings.subtitle.font_id);
         if let Some(player) = self.session.borrow().as_ref() {
@@ -3214,23 +3654,26 @@ impl GtkApp {
                 _ => None,
             })
             .collect();
-        self.player_widget.set_auto_skip(auto_kinds);
+        self.player_widget().set_auto_skip(auto_kinds);
         if let Some(item) = progress {
             let skip_item = item.clone();
             let next_item = item.clone();
             playback::start_progress(&self.core, session_id, item);
             let core = self.core.clone();
-            let widget = self.player_widget.clone();
+            let skip_state = self.clone();
             run_blocking(
                 "nuvio-skip",
                 move || {
                     core.runtime
                         .block_on(playback::skip_segments_for(&core, &skip_item))
                 },
-                move |segments| widget.set_skip_segments(segments),
+                move |segments| {
+                    if skip_state.subtitle_session.get() == session_id {
+                        skip_state.player_widget().set_skip_segments(segments);
+                    }
+                },
             );
             let next_core = self.core.clone();
-            let next_widget = self.player_widget.clone();
             let next_state = self.clone();
             let autoplay = self
                 .core
@@ -3246,10 +3689,13 @@ impl GtkApp {
                         .block_on(playback::next_episode(&next_core, &next_item))
                 },
                 move |next| {
+                    if next_state.subtitle_session.get() != session_id {
+                        return;
+                    }
                     if let Some((next, label)) = next {
                         let state = next_state.clone();
                         let target = next.clone();
-                        next_widget.set_next_episode(
+                        next_state.player_widget().set_next_episode(
                             Some(label),
                             Some(Rc::new(move || state.play_item(target.clone()))),
                             autoplay,
@@ -3258,13 +3704,13 @@ impl GtkApp {
                 },
             );
         }
-        self.root.set_visible_child_name("player");
-        self.player_widget.root.grab_focus();
+        self.root().set_visible_child_name("player");
+        self.player_widget().root.grab_focus();
         // Fetch once in the background; opening the menu later asks again only when needed.
         self.search_subtitles();
 
         let session = self.session.clone();
-        self.player_widget.attach_mpv(lib, handle, move || {
+        self.player_widget().attach_mpv(lib, handle, move || {
             if let Some(player) = session.borrow().as_ref() {
                 player.load(request);
                 if let Some(url) = test_subtitle {
@@ -3366,7 +3812,7 @@ impl GtkApp {
                         &[format!("{:+}", delay)],
                     )
                 };
-                self.player_widget.set_sync_status(&status);
+                self.player_widget().set_sync_status(&status);
                 return;
             }
         }
@@ -3405,13 +3851,13 @@ impl GtkApp {
         player.send(PlayerCommand::SetSubtitleSpeed { speed: 1.0 });
         player.send(PlayerCommand::SetSubtitleDelay { ms: delay });
         if by == "the video's own subtitles" {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("تم الضبط طوال الفيلم مع ترجمة الفيديو"));
         } else if map.parts().len() > 1 {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("تم الضبط طوال الفيلم"));
         } else {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&crate::gtk_ui::i18n::t_fmt(
                     "تم الضبط: {} ms",
                     &[format!("{:+}", delay)],
@@ -3442,7 +3888,7 @@ impl GtkApp {
         if let Some(key) = &key {
             let _ = self.core.app_store.forget_subtitle_sync(key);
         }
-        self.player_widget
+        self.player_widget()
             .set_sync_status(&t("تم التراجع عن المزامنة."));
     }
 
@@ -3550,7 +3996,7 @@ impl GtkApp {
 
     fn party_create(self: &Rc<Self>) {
         let Some(media) = self.current_party_media() else {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("شغّل عنواناً أولاً لبدء حفلة."));
             return;
         };
@@ -3673,7 +4119,7 @@ impl GtkApp {
         };
         let position_ms = self.last_snapshot_ms();
         self.core.party.publish_media(media.clone(), position_ms);
-        self.player_widget
+        self.player_widget()
             .set_sync_status(&crate::gtk_ui::i18n::t_fmt(
                 "تم تبديل الحفلة إلى {}",
                 &[format!("{}", media.title)],
@@ -3695,7 +4141,7 @@ impl GtkApp {
             .block_on(async { (party.state().await, party.shared_stream().await) });
         let Some(party) = state.party else { return };
         let media = party.media.clone();
-        self.player_widget.close_party_panel();
+        self.player_widget().close_party_panel();
         self.party_tick.borrow_mut().behind = false;
         self.party_tick.borrow_mut().behind_ms = None;
         if let Some(shared) = shared.filter(|s| s.media_key == media.key()) {
@@ -3776,8 +4222,8 @@ impl GtkApp {
                 party.can_use().await,
             )
         });
-        self.player_widget.set_party_unread(unread);
-        if !self.player_widget.party_panel_visible() {
+        self.player_widget().set_party_unread(unread);
+        if !self.player_widget().party_panel_visible() {
             return;
         }
         let current = self.playing.borrow().clone();
@@ -3797,7 +4243,7 @@ impl GtkApp {
             preview_text: self.party_preview_text.borrow().clone(),
             message: self.party_message.borrow().clone(),
         };
-        self.player_widget.set_party_view(&view);
+        self.player_widget().set_party_view(&view);
     }
 
     fn start_party_tick(self: &Rc<Self>) {
@@ -3852,36 +4298,36 @@ impl GtkApp {
             loop {
                 match rx.try_recv() {
                     Ok(PartyEvent::MemberJoined(name)) => {
-                        self.player_widget
+                        self.player_widget()
                             .set_sync_status(&crate::gtk_ui::i18n::t_fmt(
                                 "{} انضم إلى الحفلة",
                                 &[format!("{}", name)],
                             ));
                     }
                     Ok(PartyEvent::MemberLeft(name)) => {
-                        self.player_widget
+                        self.player_widget()
                             .set_sync_status(&crate::gtk_ui::i18n::t_fmt(
                                 "{} غادر الحفلة",
                                 &[format!("{}", name)],
                             ));
                     }
                     Ok(PartyEvent::Removed) => {
-                        self.player_widget
+                        self.player_widget()
                             .set_sync_status(&t("تمت إزالتك من الحفلة."));
                         stop = true;
                     }
                     Ok(PartyEvent::Ended) => {
-                        self.player_widget
+                        self.player_widget()
                             .set_sync_status(&t("انتهت الحفلة المشتركة."));
                         stop = true;
                     }
                     Ok(PartyEvent::MediaChanged(media)) => self.handle_party_media_change(media),
                     Ok(PartyEvent::ControlChanged(true)) => {
-                        self.player_widget
+                        self.player_widget()
                             .set_sync_status(&t("المضيف وحده يتحكم بالتشغيل الآن"));
                     }
                     Ok(PartyEvent::ControlChanged(false)) => {
-                        self.player_widget
+                        self.player_widget()
                             .set_sync_status(&t("الجميع يستطيع التحكم بالتشغيل الآن"));
                     }
                     Err(_) => break,
@@ -3915,7 +4361,7 @@ impl GtkApp {
                                 &[format!("{}", notice.name), format!("{:.2}", notice.rate)],
                             ),
                         };
-                        self.player_widget.set_sync_status(&text);
+                        self.player_widget().set_sync_status(&text);
                     }
                     Err(_) => break,
                 }
@@ -4033,7 +4479,7 @@ impl GtkApp {
                 tick.behind = false;
                 tick.behind_ms = None;
                 if !party.can_control() {
-                    self.player_widget
+                    self.player_widget()
                         .set_sync_status(&t("عدت متزامناً مع الحفلة"));
                 }
             } else {
@@ -4062,7 +4508,7 @@ impl GtkApp {
             tick.last_seq = None;
             tick.behind_ms = None;
             if !party.can_control() {
-                self.player_widget
+                self.player_widget()
                     .set_sync_status(&t("عدت متزامناً مع الحفلة"));
             }
         }
@@ -4137,7 +4583,7 @@ impl GtkApp {
                 if !snapshot.paused {
                     self.party_send_cmd(PlayerCommand::SetPaused { paused: true });
                 }
-                self.player_widget
+                self.player_widget()
                     .set_sync_status(&t("أنت متأخر عن الحفلة"));
                 drop(tick);
                 self.refresh_party_panel();
@@ -4152,7 +4598,7 @@ impl GtkApp {
                     .unwrap_or(true);
                 if note_due {
                     tick.host_note_at = Some(std::time::Instant::now());
-                    self.player_widget
+                    self.player_widget()
                         .set_sync_status(&t("المضيف وحده يتحكم بالتشغيل"));
                 }
                 drop(tick);
@@ -4296,7 +4742,7 @@ impl GtkApp {
             }
         }
         if let Some(message) = message {
-            self.player_widget.set_sync_status(&message);
+            self.player_widget().set_sync_status(&message);
         }
     }
 
@@ -4316,7 +4762,7 @@ impl GtkApp {
             self.preview(meta_preview_from_party_media(&media));
             return;
         }
-        self.player_widget.popup_party();
+        self.player_widget().popup_party();
     }
 
     /// "مزامنة مع ترجمة الفيديو": times the loaded subtitle against the video's own embedded
@@ -4325,12 +4771,12 @@ impl GtkApp {
     /// remembered timing applies at once); by hand it forgets the remembered timing first.
     fn start_reference_sync(self: &Rc<Self>, manual: bool) {
         let Some(target) = self.ear_target.borrow().clone() else {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("لا توجد ترجمة خارجية لهذه الجلسة."));
             return;
         };
         let Some(sub_url) = target.url.clone() else {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("لا توجد ترجمة خارجية لهذه الجلسة."));
             return;
         };
@@ -4338,7 +4784,7 @@ impl GtkApp {
         // (The automatic path is exempt: right after a load the snapshot may still
         // name the built-in track while the external file is being attached.)
         if manual && self.builtin_subtitle_selected() {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("الترجمة المضمّنة مضبوطة أصلاً؛ حمّل ترجمة خارجية أولاً."));
             return;
         }
@@ -4350,7 +4796,7 @@ impl GtkApp {
             }
         };
         if duration <= 90.0 {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("الفيديو قصير جداً للمزامنة."));
             return;
         }
@@ -4363,7 +4809,7 @@ impl GtkApp {
                 .map(|active| active.is_none())
                 .unwrap_or(true)
         {
-            self.player_widget.set_sync_status(&t(
+            self.player_widget().set_sync_status(&t(
                 "توقيتك اليدوي أولًا. استخدم «مزامنة مع ترجمة الفيديو» لاستبداله.",
             ));
             return;
@@ -4382,13 +4828,13 @@ impl GtkApp {
             }
         }
         if self.ref_sync_running.replace(true) {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("جارٍ المقارنة مع ترجمة الفيديو…"));
             return;
         }
         let Some(video_url) = self.video_url.borrow().clone() else {
             self.ref_sync_running.set(false);
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("لا يوجد فيديو قيد التشغيل."));
             return;
         };
@@ -4406,7 +4852,7 @@ impl GtkApp {
         let want_lang = target.language.clone();
         let target_cues = target.cues.clone();
         let state = self.clone();
-        self.player_widget
+        self.player_widget()
             .set_sync_status(&t("جارٍ المقارنة مع ترجمة الفيديو…"));
         run_blocking(
             "nuvio-autosync-ref",
@@ -4503,16 +4949,16 @@ impl GtkApp {
                     Ok(None) => {
                         if state.start_live_follow(manual) {
                             state
-                                .player_widget
+                                .player_widget()
                                 .set_sync_status(&t("يتابع ترجمة الفيديو أثناء التشغيل…"));
                         } else {
                             state
-                                .player_widget
+                                .player_widget()
                                 .set_sync_status(&t("لم يُعثر على تطابق واضح مع ترجمة الفيديو."));
                         }
                     }
                     Err(error) => state
-                        .player_widget
+                        .player_widget()
                         .set_sync_status(&crate::gtk_ui::i18n::t_fmt(
                             "تعذّرت المقارنة: {}",
                             &[format!("{}", error)],
@@ -4776,27 +5222,27 @@ impl GtkApp {
                     engine.abort();
                 }
             }
-            self.player_widget.set_sync_status(&t("جارٍ الإلغاء…"));
+            self.player_widget().set_sync_status(&t("جارٍ الإلغاء…"));
             return;
         }
         let Some(target) = self.ear_target.borrow().clone() else {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("لا توجد ترجمة خارجية لهذه الجلسة."));
             return;
         };
         let Some(video_url) = self.video_url.borrow().clone() else {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("لا يوجد فيديو قيد التشغيل."));
             return;
         };
         if self.builtin_subtitle_selected() {
-            self.player_widget.set_sync_status(&t(
+            self.player_widget().set_sync_status(&t(
                 "الترجمة المضمّنة مضبوطة أصلاً؛ المزامنة تكون على ترجمة خارجية محمّلة.",
             ));
             return;
         }
         if target.cues.len() < 4 {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("الترجمة قصيرة جداً للمزامنة."));
             return;
         }
@@ -4806,14 +5252,14 @@ impl GtkApp {
             (snapshot.duration, snapshot.time_pos)
         };
         if duration <= 90.0 {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("الفيديو قصير جداً للمزامنة بالصوت."));
             return;
         }
         // Not over a torrent: its sound comes from peers, and listening would take from the
         // film's own download.
         if self.playing_torrent.load(Ordering::Relaxed) {
-            self.player_widget
+            self.player_widget()
                 .set_sync_status(&t("لا يمكن الاستماع عبر التورنت (سيبطئ التحميل)."));
             return;
         }
@@ -4825,8 +5271,8 @@ impl GtkApp {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         *self.ear_cancel.borrow_mut() = Some(cancel.clone());
-        self.player_widget.set_sync_running(true);
-        self.player_widget.set_sync_status(&t("يستمع إلى الصوت…"));
+        self.player_widget().set_sync_running(true);
+        self.player_widget().set_sync_status(&t("يستمع إلى الصوت…"));
 
         let headers = self.headers.borrow().clone();
         let (tx, rx) = mpsc::channel::<EarMessage>();
@@ -4950,7 +5396,7 @@ impl GtkApp {
         glib::timeout_add_local(Duration::from_millis(120), move || {
             loop {
                 match rx.try_recv() {
-                    Ok(EarMessage::Progress(value)) => state.player_widget.set_sync_progress(value),
+                    Ok(EarMessage::Progress(value)) => state.player_widget().set_sync_progress(value),
                     Ok(EarMessage::Done(outcome)) => {
                         state.finish_ear_sync(outcome);
                         return glib::ControlFlow::Break;
@@ -4976,8 +5422,8 @@ impl GtkApp {
         };
         eprintln!("[gtk4][diag] ear sync: {label}");
         *self.ear_cancel.borrow_mut() = None;
-        self.player_widget.set_sync_running(false);
-        self.player_widget.set_sync_progress(1.0);
+        self.player_widget().set_sync_running(false);
+        self.player_widget().set_sync_progress(1.0);
         match outcome {
             Outcome::Found(found) => {
                 let delay = (found.shift * 1000.0).round() as i64;
@@ -4998,7 +5444,7 @@ impl GtkApp {
                     true,
                     found.agree.max(1),
                 );
-                self.player_widget
+                self.player_widget()
                     .set_sync_status(&crate::gtk_ui::i18n::t_fmt(
                         "تم الضبط: {} ms (ثقة {})",
                         &[format!("{:+}", delay), format!("{:.2}", found.score)],
@@ -5009,11 +5455,11 @@ impl GtkApp {
                 );
             }
             Outcome::NoMatch => self
-                .player_widget
+                .player_widget()
                 .set_sync_status(&t("لم يُعثر على تطابق واضح.")),
-            Outcome::Cancelled => self.player_widget.set_sync_status(&t("أُلغيت المزامنة.")),
+            Outcome::Cancelled => self.player_widget().set_sync_status(&t("أُلغيت المزامنة.")),
             Outcome::Unavailable(message) => {
-                self.player_widget
+                self.player_widget()
                     .set_sync_status(&crate::gtk_ui::i18n::t_fmt(
                         "تعذّر قراءة صوت الفيديو: {}",
                         &[format!("{}", message)],
@@ -5024,8 +5470,8 @@ impl GtkApp {
 
     fn finish_words_sync(&self, outcome: nuvio_app::audio_sync::EarWordsOutcome) {
         *self.ear_cancel.borrow_mut() = None;
-        self.player_widget.set_sync_running(false);
-        self.player_widget.set_sync_progress(1.0);
+        self.player_widget().set_sync_running(false);
+        self.player_widget().set_sync_progress(1.0);
         match outcome {
             nuvio_app::audio_sync::EarWordsOutcome::Found(found) => {
                 let duration = {
@@ -5053,7 +5499,7 @@ impl GtkApp {
                             }
                         })
                         .unwrap_or_else(|| other_url.clone());
-                    self.player_widget
+                    self.player_widget()
                         .set_sync_status(&crate::gtk_ui::i18n::t_fmt(
                             "ملف آخر بنفس اللغة يناسب هذا الفيديو: {}",
                             &[format!("{}", name)],
@@ -5069,13 +5515,13 @@ impl GtkApp {
                 self.activate_sync_map(&found.map, &found.by, key, true, found.places);
             }
             nuvio_app::audio_sync::EarWordsOutcome::NoMatch => self
-                .player_widget
+                .player_widget()
                 .set_sync_status(&t("لم يُعثر على تطابق واضح.")),
             nuvio_app::audio_sync::EarWordsOutcome::Cancelled => {
-                self.player_widget.set_sync_status(&t("أُلغيت المزامنة."))
+                self.player_widget().set_sync_status(&t("أُلغيت المزامنة."))
             }
             nuvio_app::audio_sync::EarWordsOutcome::Unavailable(message) => self
-                .player_widget
+                .player_widget()
                 .set_sync_status(&crate::gtk_ui::i18n::t_fmt(
                     "تعذّر قراءة صوت الفيديو: {}",
                     &[format!("{}", message)],
@@ -5122,6 +5568,222 @@ impl GtkApp {
         });
     }
 
+    /// Saves a language choice the same way the Settings dropdown does, then schedules the UI
+    /// rebuild. Only used by the env-driven GTK language checks.
+    fn test_set_language(self: &Rc<Self>, code: &str) {
+        let _ = self
+            .core
+            .app_store
+            .update_profile_settings(self.core.active_profile(), |settings| {
+                settings.player.app_language = Some(code.to_string());
+            });
+        crate::gtk_ui::i18n::set_language(code);
+        self.on_language_changed();
+    }
+
+    /// `NUVIO_GTK_TEST_LANGUAGE=settings`: change the language while Settings → Language is open
+    /// under the "look" group and verify the page/group/direction survive the rebuild.
+    fn schedule_language_settings_test(self: &Rc<Self>) {
+        if std::env::var("NUVIO_GTK_TEST_LANGUAGE").ok().as_deref() != Some("settings") {
+            return;
+        }
+        let state = self.clone();
+        glib::timeout_add_seconds_local_once(1, move || {
+            if state.root().visible_child_name().as_deref() != Some("shell") {
+                state.profile_selected();
+            }
+            state.navigate(NavRoute::Settings);
+            let settings = state.settings();
+            settings.set_open_group(Some("look"));
+            settings.show_page("language");
+            let target = if crate::gtk_ui::i18n::current_code() == "fr" {
+                "de"
+            } else {
+                "fr"
+            };
+            state.test_set_language(target);
+            let probe = state.clone();
+            glib::timeout_add_seconds_local_once(1, move || {
+                let settings = probe.settings();
+                let page = settings.current_page();
+                let group = settings.current_group();
+                let code = crate::gtk_ui::i18n::current_code();
+                let direction = crate::gtk_ui::i18n::text_direction();
+                let label = crate::gtk_ui::i18n::tr(code, "language");
+                let ok = code == target
+                    && page.as_deref() == Some("language")
+                    && group.as_deref() == Some("look")
+                    && direction == gtk4::TextDirection::Ltr
+                    && !label.is_empty()
+                    && probe.root().visible_child_name().as_deref() == Some("shell");
+                eprintln!(
+                    "[gtk4][lang-test] settings code={code} page={page:?} group={group:?} dir={direction:?} label={label:?} => {}",
+                    if ok { "PASS" } else { "FAIL" }
+                );
+                probe.close_player();
+                probe.window.close();
+                if !ok {
+                    std::process::exit(1);
+                }
+            });
+        });
+    }
+
+    /// `NUVIO_GTK_TEST_LANGUAGE=profiles`: create a second profile with a different language,
+    /// switch between the two, and verify each shows its own language without overwriting the
+    /// other profile's setting.
+    fn schedule_language_profiles_test(self: &Rc<Self>) {
+        if std::env::var("NUVIO_GTK_TEST_LANGUAGE").ok().as_deref() != Some("profiles") {
+            return;
+        }
+        let state = self.clone();
+        glib::timeout_add_seconds_local_once(1, move || {
+            let _ = state.core.app_store.update_profile_settings(1, |settings| {
+                settings.player.app_language = Some("ar".into());
+            });
+            let target2 = if crate::gtk_ui::i18n::current_code() == "fr" {
+                "de"
+            } else {
+                "fr"
+            };
+            let created = state
+                .core
+                .app_store
+                .create_profile("Lang Test", "#E53935", true)
+                .ok()
+                .and_then(|result| result.ok());
+            let Some(profile) = created else {
+                eprintln!("[gtk4][lang-test] profiles could not create profile => FAIL");
+                std::process::exit(1);
+            };
+            let _ = state.core.app_store.update_profile_settings(profile.index, |settings| {
+                settings.player.app_language = Some(target2.to_string());
+            });
+            let _ = state.core.app_store.set_active_profile(profile.index);
+            state.profile_selected();
+            let probe = state.clone();
+            let index2 = profile.index;
+            glib::timeout_add_seconds_local_once(1, move || {
+                let first_ok = crate::gtk_ui::i18n::current_code() == target2
+                    && probe.root().visible_child_name().as_deref() == Some("shell")
+                    && crate::gtk_ui::i18n::text_direction() == gtk4::TextDirection::Ltr;
+                let _ = probe.core.app_store.set_active_profile(1);
+                probe.profile_selected();
+                let probe2 = probe.clone();
+                glib::timeout_add_seconds_local_once(1, move || {
+                    let second_ok = crate::gtk_ui::i18n::current_code() == "ar"
+                        && probe2.root().visible_child_name().as_deref() == Some("shell")
+                        && crate::gtk_ui::i18n::text_direction() == gtk4::TextDirection::Rtl;
+                    let p1 = crate::gtk_ui::i18n::profile_language(&probe2.core, 1) == "ar";
+                    let p2 =
+                        crate::gtk_ui::i18n::profile_language(&probe2.core, index2) == target2;
+                    let ok = first_ok && second_ok && p1 && p2;
+                    eprintln!(
+                        "[gtk4][lang-test] profiles first={first_ok} second={second_ok} profile1_ar={p1} profile2_{target2}={p2} => {}",
+                        if ok { "PASS" } else { "FAIL" }
+                    );
+                    probe2.close_player();
+                    probe2.window.close();
+                    if !ok {
+                        std::process::exit(1);
+                    }
+                });
+            });
+        });
+    }
+
+    /// `NUVIO_GTK_TEST_LANGUAGE=player|pip` with `NUVIO_GTK_TEST_FILE`: switch language while a
+    /// clip is playing (in full player or PiP) and verify the same mpv session keeps advancing.
+    fn schedule_language_playback_test(self: &Rc<Self>) {
+        let Ok(mode) = std::env::var("NUVIO_GTK_TEST_LANGUAGE") else {
+            return;
+        };
+        if mode != "player" && mode != "pip" {
+            return;
+        }
+        let is_pip = mode == "pip";
+        let state = self.clone();
+        let started = Rc::new(Cell::new(false));
+        let check_state = state.clone();
+        glib::timeout_add_local(Duration::from_millis(250), move || {
+            if started.get() {
+                return glib::ControlFlow::Break;
+            }
+            let snapshot = check_state
+                .last
+                .borrow()
+                .lock()
+                .ok()
+                .map(|snapshot| snapshot.clone())
+                .unwrap_or_default();
+            if !snapshot.loaded || snapshot.time_pos < 0.5 || snapshot.error.is_some() {
+                return glib::ControlFlow::Continue;
+            }
+            started.set(true);
+            let state = check_state.clone();
+            let session_before = snapshot.session;
+            let time_before = snapshot.time_pos;
+            let handle_before = state.attach_info.borrow().as_ref().map(|(_, handle)| *handle);
+            if is_pip {
+                state.toggle_pip();
+            }
+            let target = if crate::gtk_ui::i18n::current_code() == "fr" {
+                "de"
+            } else {
+                "fr"
+            };
+            glib::timeout_add_local_once(Duration::from_millis(700), move || {
+                state.test_set_language(target);
+                let probe = state.clone();
+                glib::timeout_add_seconds_local_once(2, move || {
+                    let snapshot = probe
+                        .last
+                        .borrow()
+                        .lock()
+                        .ok()
+                        .map(|snapshot| snapshot.clone())
+                        .unwrap_or_default();
+                    let handle_after = probe.attach_info.borrow().as_ref().map(|(_, handle)| *handle);
+                    let in_pip = probe.pip_window.borrow().is_some();
+                    let visible = probe.root().visible_child_name();
+                    let view_ok = if is_pip {
+                        in_pip
+                            && visible.as_deref() == Some("shell")
+                            && probe.player_widget().root.parent().is_some()
+                    } else {
+                        !in_pip && visible.as_deref() == Some("player")
+                    };
+                    let ok = probe.session.borrow().is_some()
+                        && snapshot.session == session_before
+                        && snapshot.loaded
+                        && snapshot.time_pos > time_before + 0.5
+                        && handle_after == handle_before
+                        && crate::gtk_ui::i18n::current_code() == target
+                        && view_ok;
+                    let mode = if is_pip { "pip" } else { "player" };
+                    eprintln!(
+                        "[gtk4][lang-test] playback mode={mode} session={}->{} time={:.2}->{:.2} handle_same={} pip={} visible={:?} lang={} => {}",
+                        session_before,
+                        snapshot.session,
+                        time_before,
+                        snapshot.time_pos,
+                        handle_after == handle_before,
+                        in_pip,
+                        visible,
+                        crate::gtk_ui::i18n::current_code(),
+                        if ok { "PASS" } else { "FAIL" }
+                    );
+                    probe.close_player();
+                    probe.window.close();
+                    if !ok {
+                        std::process::exit(1);
+                    }
+                });
+            });
+            glib::ControlFlow::Break
+        });
+    }
+
     /// `NUVIO_GTK_TEST_PIP=1` enters PiP two seconds after the test clip starts, returns two
     /// seconds later, probes the frame after each move and closes the window. The reparent
     /// hand-off (GLArea unrealize/realize plus the render context) is the fragile part, so it
@@ -5135,7 +5797,7 @@ impl GtkApp {
         glib::timeout_add_seconds_local_once(2, move || {
             eprintln!(
                 "[gtk4][diag] pip enter: visible={:?}",
-                state.root.visible_child_name()
+                state.root().visible_child_name()
             );
             state.toggle_pip();
             let probe = state.clone();
@@ -5143,17 +5805,17 @@ impl GtkApp {
                 eprintln!(
                     "[gtk4][diag] pip entered: pip={} visible={:?} size={:?} root={}x{} scale={}",
                     probe.pip_window.borrow().is_some(),
-                    probe.root.visible_child_name(),
+                    probe.root().visible_child_name(),
                     probe
                         .pip_window
                         .borrow()
                         .as_ref()
                         .map(|window| (window.width(), window.height())),
-                    probe.player_widget.root.width(),
-                    probe.player_widget.root.height(),
+                    probe.player_widget().root.width(),
+                    probe.player_widget().root.height(),
                     probe.window.scale_factor(),
                 );
-                probe.player_widget.probe_frame();
+                probe.player_widget().probe_frame();
             });
             let back = state.clone();
             glib::timeout_add_seconds_local_once(2, move || {
@@ -5164,13 +5826,13 @@ impl GtkApp {
                     eprintln!(
                         "[gtk4][diag] pip returned: pip={} visible={:?} main={}x{} root={}x{}",
                         probe.pip_window.borrow().is_some(),
-                        probe.root.visible_child_name(),
+                        probe.root().visible_child_name(),
                         probe.window.width(),
                         probe.window.height(),
-                        probe.player_widget.root.width(),
-                        probe.player_widget.root.height(),
+                        probe.player_widget().root.width(),
+                        probe.player_widget().root.height(),
                     );
-                    probe.player_widget.probe_frame();
+                    probe.player_widget().probe_frame();
                 });
                 let done = back.clone();
                 glib::timeout_add_seconds_local_once(2, move || {
@@ -5192,7 +5854,7 @@ impl GtkApp {
             return;
         };
         let video_track = selected_video_track(&self.session);
-        self.player_widget.detach_mpv();
+        self.player_widget().detach_mpv();
         // Park the page behind without the crossfade, then drop the player page through the
         // stack. A running transition snapshots the outgoing child, and unparenting the child
         // directly leaves the GtkStackPage registered: GTK then warns about a duplicate "player"
@@ -5206,7 +5868,7 @@ impl GtkApp {
             .default_height(360)
             .build();
         window.add_css_class("pip-window");
-        window.set_child(Some(&self.player_widget.root));
+        window.set_child(Some(&self.player_widget().root));
         {
             let state = self.clone();
             window.connect_close_request(move |_| {
@@ -5218,11 +5880,11 @@ impl GtkApp {
         window.present();
         {
             let session = self.session.clone();
-            self.player_widget.attach_mpv(lib, handle, move || {
+            self.player_widget().attach_mpv(lib, handle, move || {
                 restore_video_track(&session, video_track);
             });
         }
-        self.player_widget.root.grab_focus();
+        self.player_widget().root.grab_focus();
         {
             // Capture phase: `p` must bring the player back even if the video surface has the
             // focus, and before the player's own shortcut handler runs.
@@ -5248,8 +5910,8 @@ impl GtkApp {
             return;
         };
         let video_track = selected_video_track(&self.session);
-        self.player_widget.detach_mpv();
-        self.player_widget.root.unparent();
+        self.player_widget().detach_mpv();
+        self.player_widget().root.unparent();
         window.destroy();
         // Let the PiP window's GL surface and frame clock finish tearing down before the GLArea
         // realizes again on the main window.
@@ -5258,29 +5920,29 @@ impl GtkApp {
     }
 
     fn restore_player_from_pip(self: &Rc<Self>, video_track: Option<String>) {
-        if self.pip_window.borrow().is_some() || self.player_widget.root.parent().is_some() {
+        if self.pip_window.borrow().is_some() || self.player_widget().root.parent().is_some() {
             return;
         }
-        self.root
-            .add_named(&self.player_widget.root, Some("player"));
+        self.root()
+            .add_named(&self.player_widget().root, Some("player"));
         // If the session was closed while the return was pending, stop at the parked page.
         let Some((lib, handle)) = self.attach_info.borrow().clone() else {
             return;
         };
         self.switch_page_instantly("player");
         let session = self.session.clone();
-        self.player_widget.attach_mpv(lib, handle, move || {
+        self.player_widget().attach_mpv(lib, handle, move || {
             restore_video_track(&session, video_track);
         });
     }
 
     fn dismantle_pip(&self) {
         if let Some(window) = self.pip_window.borrow_mut().take() {
-            self.player_widget.detach_mpv();
-            self.player_widget.root.unparent();
+            self.player_widget().detach_mpv();
+            self.player_widget().root.unparent();
             window.destroy();
-            self.root
-                .add_named(&self.player_widget.root, Some("player"));
+            self.root()
+                .add_named(&self.player_widget().root, Some("player"));
         }
     }
 
@@ -5288,17 +5950,17 @@ impl GtkApp {
     /// player page; running a crossfade across that leaves a stale `GtkStackPage` behind (GTK
     /// then reports a duplicate "player" page and the window paints black).
     fn switch_page_instantly(&self, name: &str) {
-        let previous = self.root.transition_type();
-        self.root.set_transition_type(StackTransitionType::None);
-        self.root.set_visible_child_name(name);
-        self.root.set_transition_type(previous);
+        let previous = self.root().transition_type();
+        self.root().set_transition_type(StackTransitionType::None);
+        self.root().set_visible_child_name(name);
+        self.root().set_transition_type(previous);
     }
 
     /// Removes the player page from the stack. `gtk_stack_remove` drops the page record as well as
     /// unparenting the child; a bare `unparent()` leaves the page (and its name) behind.
     fn detach_player_page(&self) {
-        if self.player_widget.root.parent().is_some() {
-            self.root.remove(&self.player_widget.root);
+        if self.player_widget().root.parent().is_some() {
+            self.root().remove(&self.player_widget().root);
         }
     }
 
@@ -5368,8 +6030,8 @@ impl GtkApp {
         if let Some(cancel) = self.ear_cancel.borrow_mut().take() {
             cancel.store(true, Ordering::Relaxed);
         }
-        self.player_widget.set_sync_running(false);
-        self.player_widget.clear_subtitle_menu();
+        self.player_widget().set_sync_running(false);
+        self.player_widget().clear_subtitle_menu();
         self.subtitle_searching.set(false);
         *self.subtitle_video.borrow_mut() = None;
         *self.subtitle_found.borrow_mut() = Vec::new();
@@ -5384,8 +6046,11 @@ impl GtkApp {
         *self.playing.borrow_mut() = None;
         // The render context must die before the mpv core.
         let before = process_rss_mb();
-        self.player_widget.detach_mpv();
+        self.player_widget().detach_mpv();
         let after_detach = process_rss_mb();
+        if let Ok(mut slot) = self.snapshot_tx.lock() {
+            *slot = None;
+        }
         let session = self
             .last
             .borrow()

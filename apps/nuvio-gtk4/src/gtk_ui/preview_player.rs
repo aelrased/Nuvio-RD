@@ -37,6 +37,7 @@ pub struct PreviewPlayer {
     gl_ctx: Rc<RefCell<Option<MpvGlContext>>>,
     gl: Rc<RefCell<Option<glow::Context>>>,
     needs_render: Arc<AtomicBool>,
+    render_tx: tokio::sync::mpsc::UnboundedSender<()>,
     snapshots: Rc<RefCell<Option<mpsc::Receiver<PlayerSnapshot>>>>,
     play_btn: Button,
     mute_btn: Button,
@@ -61,6 +62,7 @@ impl PreviewPlayer {
         let lib: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
         let handle: Rc<RefCell<Option<*mut c_void>>> = Rc::new(RefCell::new(None));
         let needs_render = Arc::new(AtomicBool::new(false));
+        let (render_tx, mut render_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         let snapshots: Rc<RefCell<Option<mpsc::Receiver<PlayerSnapshot>>>> =
             Rc::new(RefCell::new(None));
 
@@ -78,6 +80,7 @@ impl PreviewPlayer {
             let lib = lib.clone();
             let handle = handle.clone();
             let needs_render = needs_render.clone();
+            let render_tx = render_tx.clone();
             area.connect_realize(move |area| {
                 // A fullscreen reparent unrealizes and realizes the GLArea; rebuild the render
                 // context from the stored mpv handle instead of losing the picture.
@@ -89,7 +92,7 @@ impl PreviewPlayer {
                     })
                 });
                 if let Some(pending) = pending {
-                    attach(area, &gl, &gl_ctx, &needs_render, pending);
+                    attach(area, &gl, &gl_ctx, &needs_render, &render_tx, pending);
                 }
             });
         }
@@ -125,13 +128,19 @@ impl PreviewPlayer {
             });
         }
         {
-            let area = area.clone();
+            // Frame pump: woken by mpv's update callback through `render_tx`, no 16 ms polling.
             let needs_render = needs_render.clone();
-            glib::timeout_add_local(Duration::from_millis(16), move || {
-                if needs_render.swap(false, Ordering::AcqRel) && area.is_realized() {
-                    area.queue_render();
+            let area_weak = area.downgrade();
+            glib::spawn_future_local(async move {
+                while render_rx.recv().await.is_some() {
+                    if needs_render.swap(false, Ordering::AcqRel) {
+                        match area_weak.upgrade() {
+                            Some(area) if area.is_realized() => area.queue_render(),
+                            Some(_) => {}
+                            None => break,
+                        }
+                    }
                 }
-                glib::ControlFlow::Continue
             });
         }
 
@@ -146,6 +155,7 @@ impl PreviewPlayer {
         overlay.add_overlay(&spinner);
 
         let controls = GtkBox::new(Orientation::Horizontal, 8);
+        controls.set_direction(gtk4::TextDirection::Ltr);
         controls.add_css_class("preview-controls");
         controls.set_margin_start(8);
         controls.set_margin_end(8);
@@ -171,6 +181,7 @@ impl PreviewPlayer {
         controls.append(&fs_btn);
 
         let root = GtkBox::new(Orientation::Vertical, 0);
+        root.set_direction(gtk4::TextDirection::Ltr);
         root.add_css_class("preview-player");
         root.set_vexpand(true);
         root.append(&overlay);
@@ -194,6 +205,7 @@ impl PreviewPlayer {
             gl_ctx,
             gl,
             needs_render,
+            render_tx,
             snapshots,
             play_btn: play_btn.clone(),
             mute_btn: mute_btn.clone(),
@@ -362,7 +374,7 @@ impl PreviewPlayer {
                 let gl = self.gl.clone();
                 let gl_ctx = self.gl_ctx.clone();
                 let needs_render = self.needs_render.clone();
-                attach(&self.area, &gl, &gl_ctx, &needs_render, pending);
+                attach(&self.area, &gl, &gl_ctx, &needs_render, &self.render_tx, pending);
             }
         }
         self.play_btn.set_icon_name("media-playback-pause-symbolic");
@@ -430,6 +442,7 @@ fn attach(
     gl: &Rc<RefCell<Option<glow::Context>>>,
     gl_ctx: &Rc<RefCell<Option<MpvGlContext>>>,
     needs_render: &Arc<AtomicBool>,
+    render_tx: &tokio::sync::mpsc::UnboundedSender<()>,
     mut pending: Pending,
 ) {
     if let Some(error) = area.error() {
@@ -443,7 +456,12 @@ fn attach(
     match MpvGlContext::new(&pending.lib, pending.handle, gl_loader::get_proc_address) {
         Ok(mut context) => {
             let flag = needs_render.clone();
-            context.set_update_callback(move || flag.store(true, Ordering::Release));
+            let tx = render_tx.clone();
+            context.set_update_callback(move || {
+                if !flag.swap(true, Ordering::AcqRel) {
+                    let _ = tx.send(());
+                }
+            });
             *gl_ctx.borrow_mut() = Some(context);
             eprintln!("[gtk4] preview mpv render context ready");
             area.queue_render();

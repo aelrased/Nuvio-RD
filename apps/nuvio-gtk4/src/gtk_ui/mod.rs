@@ -4,6 +4,7 @@ pub mod components;
 pub mod i18n;
 pub mod image_loader;
 pub mod keynav;
+pub mod launch;
 pub mod pin_dialog;
 pub mod player;
 pub mod player_menus;

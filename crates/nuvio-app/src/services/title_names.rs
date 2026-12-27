@@ -206,6 +206,21 @@ pub fn variants(title: &str) -> Vec<String> {
     out
 }
 
+/// The title used for searching: catalog decorations appended after a middle dot/pipe
+/// (`الكذبة · ترتيب شاهد`) are dropped; the displayed title is left alone.
+pub fn base_search_title(value: &str) -> String {
+    let trimmed = value.trim();
+    for separator in [" · ", " • ", " | "] {
+        if let Some((head, _)) = trimmed.split_once(separator) {
+            let head = head.trim();
+            if !head.is_empty() {
+                return head.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
 /// Extra search spellings of an original-language title when it carries an appended English /
 /// translated subtitle (`Kuma - The Other Wife` → also `Kuma`, `Leyla: Hayat...` → also `Leyla`):
 /// release names usually use only the short original form.
@@ -286,7 +301,7 @@ async fn elcinema_get(client: &reqwest::Client, url: &str) -> Option<String> {
 
 /// English names of an Arabic title from elCinema's English search page, best first, at most
 /// two. The lookup is single-flight per normalized title (the Sources window asks for the same
-/// title from Knaben, Usenet, Easynews and IPTV at once), and a timeout/failure is not cached so
+/// title from Usenet, Easynews and IPTV at once), and a timeout/failure is not cached so
 /// the next search can retry. Empty for non-Arabic titles, offline, or no match.
 pub async fn elcinema_names(title: &str) -> Vec<String> {
     if !contains_arabic(title) {
@@ -736,38 +751,145 @@ pub struct ReleaseTiming {
     pub year: Option<i32>,
 }
 
-/// Parses timing markers out of a release/file name, concatenated or dotted alike.
-pub fn parse_release_timing(text: &str) -> ReleaseTiming {
-    static EPISODE_RE: OnceLock<Regex> = OnceLock::new();
-    static SEASON_RE: OnceLock<Regex> = OnceLock::new();
-    static YEAR_RE: OnceLock<Regex> = OnceLock::new();
-    let episode_re = EPISODE_RE.get_or_init(|| {
+fn episode_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
         Regex::new(r"(?i)[Ss](\d{1,2})[\s._-]*[Ee](\d{1,3})").expect("episode regex")
-    });
-    let season_re = SEASON_RE.get_or_init(|| {
+    })
+}
+
+fn season_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
         Regex::new(r"(?i)(?:^|[^A-Za-z0-9])[Ss](\d{1,2})(?:[^Ee0-9]|$)").expect("season regex")
-    });
-    let year_re = YEAR_RE.get_or_init(|| {
+    })
+}
+
+fn cross_episode_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[^0-9])(\d{1,2})x(\d{1,3})(?:[^0-9]|$)")
+            .expect("cross episode regex")
+    })
+}
+
+fn season_word_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bseason[\s._-]*(\d{1,2})\b").expect("season word regex"))
+}
+
+fn episode_word_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bepisode[\s._-]*(\d{1,3})\b").expect("episode word regex"))
+}
+
+fn season_arabic_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?:^|[^0-9٠-٩۰-۹])(?:الموسم|موسم)[\s._:#-]*([0-9٠-٩۰-۹]{1,2})")
+            .expect("arabic season regex")
+    })
+}
+
+fn episode_arabic_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?:^|[^0-9٠-٩۰-۹])(?:الحلقة|الحلقه|حلقة|حلقه)[\s._:#-]*([0-9٠-٩۰-۹]{1,4})")
+            .expect("arabic episode regex")
+    })
+}
+
+fn year_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
         Regex::new(r"(?:^|[^0-9])((?:19|20)\d{2})(?:[^0-9]|$)").expect("year regex")
-    });
+    })
+}
+
+fn parse_digits(raw: &str) -> Option<i64> {
+    raw.chars()
+        .map(|c| match c {
+            '\u{0660}'..='\u{0669}' => char::from_u32('0' as u32 + (c as u32 - '\u{0660}' as u32)),
+            '\u{06F0}'..='\u{06F9}' => char::from_u32('0' as u32 + (c as u32 - '\u{06F0}' as u32)),
+            other => Some(other),
+        })
+        .collect::<Option<String>>()?
+        .parse()
+        .ok()
+}
+
+/// Parses timing markers out of a release/file name, concatenated or dotted alike. Besides
+/// `S01E02`/`S01` this understands `1x02`, `Season 1 Episode 2` and Arabic `الحلقة 2`/`الموسم 1`
+/// markers used by free IPTV M3U catalogs.
+pub fn parse_release_timing(text: &str) -> ReleaseTiming {
     let mut timing = ReleaseTiming::default();
-    if let Some(captures) = episode_re.captures(text) {
-        timing.season = captures
-            .get(1)
-            .and_then(|value| value.as_str().parse().ok());
-        timing.episode = captures
-            .get(2)
-            .and_then(|value| value.as_str().parse().ok());
-    } else if let Some(captures) = season_re.captures(text) {
-        timing.season = captures
-            .get(1)
-            .and_then(|value| value.as_str().parse().ok());
+    if let Some(captures) = episode_re().captures(text) {
+        timing.season = captures.get(1).and_then(|value| parse_digits(value.as_str()));
+        timing.episode = captures.get(2).and_then(|value| parse_digits(value.as_str()));
+    } else if let Some(captures) = cross_episode_re().captures(text) {
+        timing.season = captures.get(1).and_then(|value| parse_digits(value.as_str()));
+        timing.episode = captures.get(2).and_then(|value| parse_digits(value.as_str()));
+    } else {
+        if let Some(captures) = season_word_re().captures(text) {
+            timing.season = captures.get(1).and_then(|value| parse_digits(value.as_str()));
+        }
+        if timing.season.is_none() {
+            if let Some(captures) = season_arabic_re().captures(text) {
+                timing.season = captures.get(1).and_then(|value| parse_digits(value.as_str()));
+            }
+        }
+        if timing.season.is_none() {
+            if let Some(captures) = season_re().captures(text) {
+                timing.season = captures.get(1).and_then(|value| parse_digits(value.as_str()));
+            }
+        }
+        if let Some(captures) = episode_word_re().captures(text) {
+            timing.episode = captures.get(1).and_then(|value| parse_digits(value.as_str()));
+        }
+        if timing.episode.is_none() {
+            if let Some(captures) = episode_arabic_re().captures(text) {
+                timing.episode = captures.get(1).and_then(|value| parse_digits(value.as_str()));
+            }
+        }
     }
-    timing.year = year_re
+    timing.year = year_re()
         .captures(text)
         .and_then(|captures| captures.get(1))
-        .and_then(|value| value.as_str().parse().ok());
+        .and_then(|value| parse_digits(value.as_str()))
+        .map(|year| year as i32);
     timing
+}
+
+/// The work title before an episode/season marker: `Show S01E02` → `Show`,
+/// `مسلسل الهيبة الحلقة 3` → `مسلسل الهيبة`. Unchanged when there is no marker.
+pub fn strip_release_timing(text: &str) -> String {
+    let mut cut = text.len();
+    for regex in [
+        episode_re(),
+        cross_episode_re(),
+        season_re(),
+        season_word_re(),
+        episode_word_re(),
+        season_arabic_re(),
+        episode_arabic_re(),
+    ] {
+        if let Some(found) = regex.find(text) {
+            cut = cut.min(found.start());
+        }
+    }
+    if cut >= text.len() {
+        return text.trim().to_string();
+    }
+    text[..cut]
+        .trim_end_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '-' | '–' | '—' | '_' | '.' | ',' | ':' | ';' | '|' | '(' | '[' | '/' | '\\'
+                )
+        })
+        .trim()
+        .to_string()
 }
 
 /// Normalized word tokens of an IPTV / portal catalog title. Wrappers and language/quality
@@ -1378,6 +1500,20 @@ mod tests {
     }
 
     #[test]
+    fn catalog_decorated_titles_are_cleaned_for_search() {
+        assert_eq!(
+            base_search_title("الكذبة · ترتيب شاهد"),
+            "الكذبة"
+        );
+        assert_eq!(
+            base_search_title("Kuma • The Other Wife"),
+            "Kuma"
+        );
+        assert_eq!(base_search_title("  Yalan  "), "Yalan");
+        assert_eq!(base_search_title(" · only decoration "), "· only decoration");
+    }
+
+    #[test]
     fn original_title_forms_drop_appended_subtitles() {
         assert_eq!(
             original_title_forms("Kuma - The Other Wife"),
@@ -1411,6 +1547,30 @@ mod tests {
         let pack = parse_release_timing("Some.Show.S01.1080p.WEB-DL");
         assert_eq!((pack.season, pack.episode), (Some(1), None));
         assert!(timing_matches(&pack, Some(1), Some(3), None));
+    }
+
+    #[test]
+    fn m3u_episode_markers_are_parsed_and_stripped() {
+        let cross = parse_release_timing("Show Name 1x02");
+        assert_eq!((cross.season, cross.episode), (Some(1), Some(2)));
+        assert_eq!(strip_release_timing("Show Name 1x02"), "Show Name");
+        let words = parse_release_timing("Show Name Season 02 Episode 05");
+        assert_eq!((words.season, words.episode), (Some(2), Some(5)));
+        assert_eq!(
+            strip_release_timing("Show Name Season 02 Episode 05"),
+            "Show Name"
+        );
+        let arabic = parse_release_timing("مسلسل الهيبة الحلقة ٣");
+        assert_eq!((arabic.season, arabic.episode), (None, Some(3)));
+        assert_eq!(
+            strip_release_timing("مسلسل الهيبة الحلقة ٣"),
+            "مسلسل الهيبة"
+        );
+        assert_eq!(
+            strip_release_timing("Show - S01E01 - Pilot"),
+            "Show"
+        );
+        assert_eq!(strip_release_timing("Movie Name (2024)"), "Movie Name (2024)");
     }
 
     #[test]

@@ -55,6 +55,7 @@ fn pool() -> &'static Sender<(String, Sender<Vec<u8>>)> {
                     if let Some(bytes) = cached_bytes(&url) {
                         let _ = done.send(bytes);
                     }
+                    wake_main();
                 })
                 .ok();
         }
@@ -62,16 +63,14 @@ fn pool() -> &'static Sender<(String, Sender<Vec<u8>>)> {
     })
 }
 
-/// Cached covers decode on the GTK thread (a file read is faster than a thread round-trip); only
-/// misses go to the pool.
-fn cached_now(url: &str) -> Option<Vec<u8>> {
-    let path = cache_path(url)?;
-    std::fs::read(&path).ok()
-}
-
 fn request_bytes(url: String, done: Sender<Vec<u8>>) {
     let _ = pool().send((url, done));
 }
+
+/// Longest edge of a decoded card/poster texture. Cards are 1-2 hundred px on screen, so 512 px
+/// keeps them sharp on HiDPI while cutting decode time, memory and GPU upload cost by ~4x versus
+/// the old 1024 px cap.
+const DECODE_MAX_EDGE: i32 = 512;
 
 /// Card images are decoded and downscaled on worker threads. Decoding on the GTK thread while
 /// scrolling made Home stutter; the main thread now only uploads a ready RGBA buffer.
@@ -80,7 +79,8 @@ struct DecodedImage {
     height: i32,
     channels: i32,
     stride: usize,
-    pixels: Vec<u8>,
+    /// Already-decoded pixel bytes shared with GDK without an extra copy.
+    pixels: glib::Bytes,
 }
 
 fn decode_pool() -> &'static Sender<(String, Sender<DecodedImage>)> {
@@ -99,6 +99,7 @@ fn decode_pool() -> &'static Sender<(String, Sender<DecodedImage>)> {
                     if let Some(image) = decode_card(&url) {
                         let _ = done.send(image);
                     }
+                    wake_main();
                 })
                 .ok();
         }
@@ -106,8 +107,8 @@ fn decode_pool() -> &'static Sender<(String, Sender<DecodedImage>)> {
     })
 }
 
-/// Decodes the first frame and caps the bitmap at 1024 px: full-resolution covers are the main
-/// GPU/draw cost when a long Home starts scrolling.
+/// Decodes the first frame and caps the bitmap at `DECODE_MAX_EDGE`: full-resolution covers are
+/// the main GPU/draw cost when a long Home starts scrolling.
 fn decode_card(url: &str) -> Option<DecodedImage> {
     let bytes = cached_bytes(url)?;
     let glib_bytes = glib::Bytes::from_owned(bytes);
@@ -116,8 +117,8 @@ fn decode_card(url: &str) -> Option<DecodedImage> {
     let pixbuf = animation.static_image()?;
     let (width, height) = (pixbuf.width(), pixbuf.height());
     let longest = width.max(height);
-    let pixbuf = if longest > 1024 {
-        let scale = 1024.0 / longest as f64;
+    let pixbuf = if longest > DECODE_MAX_EDGE {
+        let scale = DECODE_MAX_EDGE as f64 / longest as f64;
         pixbuf.scale_simple(
             (width as f64 * scale).round() as i32,
             (height as f64 * scale).round() as i32,
@@ -128,13 +129,12 @@ fn decode_card(url: &str) -> Option<DecodedImage> {
     };
     let channels = pixbuf.n_channels();
     let stride = pixbuf.rowstride() as usize;
-    let pixels = pixbuf.read_pixel_bytes();
     Some(DecodedImage {
         width: pixbuf.width(),
         height: pixbuf.height(),
         channels,
         stride,
-        pixels: pixels.as_ref().to_vec(),
+        pixels: pixbuf.read_pixel_bytes(),
     })
 }
 
@@ -144,9 +144,8 @@ fn texture_from_decoded(image: DecodedImage) -> Option<Texture> {
     } else {
         gdk4::MemoryFormat::R8g8b8
     };
-    let bytes = glib::Bytes::from_owned(image.pixels);
     let texture =
-        gdk4::MemoryTexture::new(image.width, image.height, format, &bytes, image.stride);
+        gdk4::MemoryTexture::new(image.width, image.height, format, &image.pixels, image.stride);
     Some(texture.upcast())
 }
 
@@ -246,10 +245,9 @@ fn texture_from_glib(bytes: &glib::Bytes) -> Option<Texture> {
     Some(Texture::for_pixbuf(&pixbuf))
 }
 
-/// Completed-download/decode hand-offs waiting on the GTK thread. One shared 30 ms
-/// dispatcher drains them all: Home creates hundreds of cards, and a repeating glib timer
-/// per image (the old shape) kept the main loop waking hundreds of sources per second
-/// while anything was loading.
+/// Completed-download/decode hand-offs waiting on the GTK thread. Workers wake a single
+/// future on the main context (`wake_main`) when a result is ready, which drains everything
+/// pending right away — no polling timer keeps the GTK thread awake while images load.
 enum PendingImage {
     Bytes(Receiver<Vec<u8>>, Box<dyn FnOnce(Vec<u8>) + 'static>),
     Decoded(Receiver<DecodedImage>, Box<dyn FnOnce(DecodedImage) + 'static>),
@@ -257,19 +255,36 @@ enum PendingImage {
 
 thread_local! {
     static PENDING_IMAGES: RefCell<Vec<PendingImage>> = RefCell::new(Vec::new());
-    static IMAGE_DISPATCHER: RefCell<Option<glib::SourceId>> = RefCell::new(None);
 }
 
-fn queue_pending(image: PendingImage) {
-    PENDING_IMAGES.with(|pending| pending.borrow_mut().push(image));
-    IMAGE_DISPATCHER.with(|dispatcher| {
-        if dispatcher.borrow().is_none() {
-            *dispatcher.borrow_mut() = Some(glib::timeout_add_local(Duration::from_millis(30), dispatch_images));
-        }
+/// Thread-safe wake-up signal into the GTK main loop, installed on first use from the GTK thread.
+static IMAGE_WAKE: OnceLock<tokio::sync::mpsc::UnboundedSender<()>> = OnceLock::new();
+
+fn ensure_image_waker() {
+    IMAGE_WAKE.get_or_init(|| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        glib::spawn_future_local(async move {
+            while rx.recv().await.is_some() {
+                dispatch_images();
+            }
+        });
+        tx
     });
 }
 
-fn dispatch_images() -> glib::ControlFlow {
+/// Called by worker threads after a download/decode finishes (or fails).
+fn wake_main() {
+    if let Some(tx) = IMAGE_WAKE.get() {
+        let _ = tx.send(());
+    }
+}
+
+fn queue_pending(image: PendingImage) {
+    ensure_image_waker();
+    PENDING_IMAGES.with(|pending| pending.borrow_mut().push(image));
+}
+
+fn dispatch_images() {
     let pending = PENDING_IMAGES.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
     let mut ready: Vec<Box<dyn FnOnce()>> = Vec::new();
     let mut remaining: Vec<PendingImage> = Vec::new();
@@ -295,15 +310,6 @@ fn dispatch_images() -> glib::ControlFlow {
     for run in ready {
         run();
     }
-    let still_pending = PENDING_IMAGES.with(|pending| !pending.borrow().is_empty());
-    if still_pending {
-        glib::ControlFlow::Continue
-    } else {
-        IMAGE_DISPATCHER.with(|dispatcher| {
-            let _ = dispatcher.borrow_mut().take();
-        });
-        glib::ControlFlow::Break
-    }
 }
 
 /// Loads `url` into `picture` without blocking the GTK thread. An empty URL just hides the widget.
@@ -317,17 +323,9 @@ pub fn load_image_async(picture: &Picture, url: Option<&str>) {
         return;
     };
     let weak = picture.downgrade();
-    if let Some(bytes) = cached_now(&url) {
-        let bytes = glib::Bytes::from_owned(bytes);
-        if let Some(texture) = texture_from_glib(&bytes) {
-            if let Some(picture) = weak.upgrade() {
-                picture.set_paintable(Some(&texture));
-            }
-        }
-        return;
-    }
+    // Disk-cache reads also run on the worker pool: synchronous file I/O on the GTK thread
+    // stalled scrolling on Windows (Defender-scanned cache files).
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    request_bytes(url, tx);
     queue_pending(PendingImage::Bytes(rx, Box::new(move |bytes| {
         let bytes = glib::Bytes::from_owned(bytes);
         if let Some(texture) = texture_from_glib(&bytes) {
@@ -336,6 +334,7 @@ pub fn load_image_async(picture: &Picture, url: Option<&str>) {
             }
         }
     })));
+    request_bytes(url, tx);
 }
 
 /// Loads a card cover, playing animated GIF/WebP covers frame by frame when the file is animated.
@@ -348,39 +347,8 @@ pub fn load_artwork_async(url: &str, target: ArtworkWidget, ready: impl Fn() + '
     }
     let ready: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>> =
         std::rc::Rc::new(std::cell::RefCell::new(Some(Box::new(ready))));
-    if let Some(bytes) = cached_now(&url) {
-        let bytes = glib::Bytes::from_owned(bytes);
-        let stream = gio::MemoryInputStream::from_bytes(&bytes);
-        match PixbufAnimation::from_stream(&stream, gio::Cancellable::NONE) {
-            Ok(animation) if !animation.is_static_image() => {
-                if let Some(ready) = ready.borrow_mut().take() {
-                    ready();
-                }
-                play_animation(target, animation);
-            }
-            Ok(animation) => {
-                if let Some(pixbuf) = animation.static_image() {
-                    target.set_texture(Texture::for_pixbuf(&pixbuf));
-                } else if let Ok(texture) = Texture::from_bytes(&bytes) {
-                    target.set_texture(texture);
-                }
-                if let Some(ready) = ready.borrow_mut().take() {
-                    ready();
-                }
-            }
-            Err(_) => {
-                if let Ok(texture) = Texture::from_bytes(&bytes) {
-                    target.set_texture(texture);
-                    if let Some(ready) = ready.borrow_mut().take() {
-                        ready();
-                    }
-                }
-            }
-        }
-        return;
-    }
+    // Cache hits are read on the worker pool too (see `load_image_async`).
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    request_bytes(url, tx);
     let weak = target.downgrade();
     queue_pending(PendingImage::Bytes(rx, Box::new(move |bytes| {
         let bytes = glib::Bytes::from_owned(bytes);
@@ -413,6 +381,7 @@ pub fn load_artwork_async(url: &str, target: ArtworkWidget, ready: impl Fn() + '
             }
         }
     })));
+    request_bytes(url, tx);
 }
 
 fn play_animation(target: ArtworkWidget, animation: PixbufAnimation) {
@@ -459,13 +428,15 @@ pub fn load_texture_async(url: &str, done: impl Fn(gdk4::Texture) + 'static) {
     }
     let cache_key = url.clone();
     let (tx, rx) = std::sync::mpsc::channel::<DecodedImage>();
-    let _ = decode_pool().send((url, tx));
+    // Register the pending hand-off before waking the worker so its completion signal can
+    // never arrive before the entry exists.
     queue_pending(PendingImage::Decoded(rx, Box::new(move |image| {
         if let Some(texture) = texture_from_decoded(image) {
             memory_put(&cache_key, &texture);
             done(texture);
         }
     })));
+    let _ = decode_pool().send((url, tx));
 }
 
 /// At most this many covers download at once: Home builds hundreds of cards and the host must

@@ -578,6 +578,9 @@ pub struct PlaybackItem {
     /// Original-language title (release name), used to search built-in sources.
     #[serde(default)]
     pub original_title: Option<String>,
+    /// IMDb id when known (from the meta id/links), used to query stream addons that expect `tt`.
+    #[serde(default)]
+    pub imdb_id: Option<String>,
 }
 
 impl PlaybackItem {
@@ -997,6 +1000,7 @@ mod tests {
             provider_name: Some("Addon".into()),
             last_stream_title: Some("1080p".into()),
             original_title: None,
+            imdb_id: None,
         }
     }
 

@@ -39,6 +39,24 @@ pub struct Report {
     pub changed: Vec<String>,
 }
 
+impl Report {
+    /// Folds a partial report gathered by a concurrently running step into this one.
+    fn merge(&mut self, other: Report) {
+        self.sent += other.sent;
+        self.received += other.received;
+        for label in other.failed {
+            if !self.failed.contains(&label) {
+                self.failed.push(label);
+            }
+        }
+        for kind in other.changed {
+            if !self.changed.contains(&kind) {
+                self.changed.push(kind);
+            }
+        }
+    }
+}
+
 const OTHER_ACCOUNT: &str = "Os dados deste computador vieram de outra conta Nuvio. Ao confirmar, eles serão mesclados com esta conta: nada é apagado, os itens dos dois lados são mantidos.";
 
 /// One kind of data on both sides, by key.
@@ -601,19 +619,52 @@ impl Engine {
                 return Ok(());
             }
             let addon_profile = st.profiles()?.addon_profile(profile);
-            if addon_profiles.insert(addon_profile) {
-                if let Some(rows) = self.step(report, "addons", self.addon_rows(addon_profile)).await? {
-                    let remote = self.remember_addon_rows(&rows);
-                    if alive() {
-                        let stats = st.apply_addons_remote(addon_profile, remote.into_iter().map(|(url, enabled, _)| (url, enabled)).collect())?;
-                        note(report, "addons", &stats);
+            let pull_addons = addon_profiles.insert(addon_profile);
+            // The read-and-merge pulls of one profile touch independent documents (addons,
+            // library, progress, watched, collections) and each runs its own HTTP request, so
+            // issue them together instead of waiting a full round-trip for each one.
+            let addons_fut = async {
+                let mut partial = Report::default();
+                if pull_addons {
+                    if let Some(rows) = self.step(&mut partial, "addons", self.addon_rows(addon_profile)).await? {
+                        let remote = self.remember_addon_rows(&rows);
+                        if alive() {
+                            let stats = st.apply_addons_remote(addon_profile, remote.into_iter().map(|(url, enabled, _)| (url, enabled)).collect())?;
+                            note(&mut partial, "addons", &stats);
+                        }
                     }
                 }
-            }
-            self.pull_library(st, profile, report, &alive).await?;
-            self.pull_progress(st, profile, report, &alive).await?;
-            self.pull_watched(st, profile, report, &alive).await?;
-            self.pull_collections(st, profile, report, &alive).await?;
+                Ok::<Report, AccountError>(partial)
+            };
+            let library_fut = async {
+                let mut partial = Report::default();
+                self.pull_library(st, profile, &mut partial, &alive).await?;
+                Ok::<Report, AccountError>(partial)
+            };
+            let progress_fut = async {
+                let mut partial = Report::default();
+                self.pull_progress(st, profile, &mut partial, &alive).await?;
+                Ok::<Report, AccountError>(partial)
+            };
+            let watched_fut = async {
+                let mut partial = Report::default();
+                self.pull_watched(st, profile, &mut partial, &alive).await?;
+                Ok::<Report, AccountError>(partial)
+            };
+            let collections_fut = async {
+                let mut partial = Report::default();
+                self.pull_collections(st, profile, &mut partial, &alive).await?;
+                Ok::<Report, AccountError>(partial)
+            };
+            let (addons_report, library_report, progress_report, watched_report, collections_report) =
+                tokio::try_join!(addons_fut, library_fut, progress_fut, watched_fut, collections_fut)?;
+            report.merge(addons_report);
+            report.merge(library_report);
+            report.merge(progress_report);
+            report.merge(watched_report);
+            report.merge(collections_report);
+            // Preferences share the settings document (read-modify-write) and may push right
+            // away; keep them sequential.
             self.sync_home(st, profile, &account, report, &alive).await?;
             self.sync_player_settings(st, profile, &account, report, &alive).await?;
             self.sync_provider_credentials(st, profile, report, &alive).await?;

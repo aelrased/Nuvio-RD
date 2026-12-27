@@ -187,14 +187,15 @@ impl DiskCopy {
     }
 }
 
+#[derive(Clone)]
 pub struct AddonContext {
     pub client: AddonClient,
     dir: PathBuf,
-    epoch: AtomicU64,
-    cache: Mutex<Option<Cached>>,
+    epoch: Arc<AtomicU64>,
+    cache: Arc<Mutex<Option<Cached>>>,
     disk: Arc<DiskCopy>,
     /// Why an addon fetched in the background did not load (shown in Settings → Addons).
-    late_errors: std::sync::Mutex<HashMap<String, String>>,
+    late_errors: Arc<std::sync::Mutex<HashMap<String, String>>>,
 }
 
 impl AddonContext {
@@ -203,8 +204,8 @@ impl AddonContext {
         Self {
             client,
             dir,
-            epoch: AtomicU64::new(0),
-            cache: Mutex::new(None),
+            epoch: Arc::new(AtomicU64::new(0)),
+            cache: Arc::new(Mutex::new(None)),
             disk,
             late_errors: Default::default(),
         }
@@ -221,12 +222,12 @@ impl AddonContext {
         Self {
             client,
             dir: PathBuf::new(),
-            epoch: AtomicU64::new(0),
-            cache: Mutex::new(Some(Cached {
+            epoch: Arc::new(AtomicU64::new(0)),
+            cache: Arc::new(Mutex::new(Some(Cached {
                 epoch: 0,
                 loaded: Arc::new(loaded),
                 by_url,
-            })),
+            }))),
             disk: Arc::new(DiskCopy::new(std::path::Path::new(""))),
             late_errors: Default::default(),
         }
@@ -267,7 +268,11 @@ impl AddonContext {
     /// Background re-check of addons that started from the disk copy (and of addons that have no
     /// copy yet): each one is applied as soon as it answers, so a silent addon never delays the
     /// others; `on_change` runs each time one changed the list (the screens reload).
-    pub async fn refresh_from_network(&self, urls: Vec<String>, on_change: impl Fn()) {
+    pub async fn refresh_from_network(
+        &self,
+        urls: Vec<String>,
+        on_change: impl Fn() + Send + Sync + 'static,
+    ) {
         let mut set = tokio::task::JoinSet::new();
         for url in urls {
             let client = self.client.clone();
@@ -299,13 +304,20 @@ impl AddonContext {
                     continue;
                 }
             };
+            if let Ok(store) = AppStore::open(&self.dir) {
+                if let Ok(all) = store.profiles() {
+                    let addon_profile = all.addon_profile(all.active);
+                    let _ = store.update_addon_summary(addon_profile, &url, summary_of(&manifest));
+                }
+            }
             let mut cache = self.cache.lock().await;
             let changed = match cache.as_mut() {
                 Some(c) if c.by_url.get(&url) != Some(&manifest) => {
                     c.by_url.insert(url, manifest);
                     true
                 }
-                _ => false,
+                Some(_) => false,
+                None => true,
             };
             drop(cache);
             if changed {
@@ -335,6 +347,25 @@ impl AddonContext {
         let mut cache = self.cache.lock().await;
         if let Some(c) = cache.as_mut() {
             c.by_url.insert(manifest.transport_url.clone(), manifest);
+        }
+    }
+
+    /// Fetches manifests without holding the screen: the shell's refresher when one is installed
+    /// (it reloads the screens as answers arrive), otherwise an internal task that still updates
+    /// the cache and disk copy.
+    fn start_background_refresh(&self, urls: Vec<String>) {
+        if urls.is_empty() {
+            return;
+        }
+        if let Some(refresh) = REFRESHER.get() {
+            refresh(urls);
+            return;
+        }
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let worker = self.clone();
+            tokio::spawn(async move {
+                worker.refresh_from_network(urls, || {}).await;
+            });
         }
     }
 
@@ -378,12 +409,10 @@ impl AddonContext {
         // addons still missing (new, or one that is not answering) are fetched in the background
         // too, instead of holding the screen; only with nothing ready at all does the list wait.
         let usable = urls.iter().any(|u| by_url.contains_key(u));
-        if let Some(refresh) = REFRESHER.get() {
-            if usable && !(from_disk.is_empty() && missing.is_empty()) {
-                let mut later = from_disk;
-                later.append(&mut missing);
-                refresh(later);
-            }
+        if usable && !(from_disk.is_empty() && missing.is_empty()) {
+            let mut later = from_disk;
+            later.append(&mut missing);
+            self.start_background_refresh(later);
         }
         // Something is ready: never hold the screen for the remaining manifests. The ones still
         // missing keep loading in the background (`refresh` above) and join on the next reload.
@@ -453,11 +482,9 @@ impl AddonContext {
             .filter(|u| !by_url.contains_key(*u) && !errors.contains_key(*u))
             .cloned()
             .collect();
-        set.detach_all();
+        set.abort_all();
         if !pending.is_empty() {
-            if let Some(refresh) = REFRESHER.get() {
-                refresh(pending); // shares the requests already in flight (same address)
-            }
+            self.start_background_refresh(pending);
         }
         let manifests: Vec<AddonManifest> =
             urls.iter().filter_map(|u| by_url.get(u).cloned()).collect();
@@ -554,5 +581,100 @@ pub fn media_type_label(content_type: &str) -> String {
                 .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
                 .unwrap_or_default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nuvio_store::profiles::AddonSummary;
+    use std::io::{Read, Write};
+    use std::sync::atomic::AtomicBool;
+
+    fn manifest(id: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","name":"{id}","version":"1.0.0","resources":["meta"],"types":["movie"],"catalogs":[]}}"#
+        )
+    }
+
+    fn serve(listener: std::net::TcpListener, gate: Arc<AtomicBool>, cached: String, fresh: String) {
+        listener.set_nonblocking(true).unwrap();
+        while !gate.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut request = [0u8; 2048];
+                    let read = stream.read(&mut request).unwrap_or(0);
+                    let line = String::from_utf8_lossy(&request[..read]);
+                    let body = if line.starts_with("GET /cached/") {
+                        cached.clone()
+                    } else {
+                        fresh.clone()
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// A profile with one cached manifest and one new one: the known addon paints at once and
+    /// the missing addon must still be fetched in the background and join the list.
+    #[tokio::test]
+    async fn missing_manifest_loads_in_background_after_fast_start() {
+        let dir = std::env::temp_dir().join(format!("nuvio-addons-fast-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = AppStore::open(&dir).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cached_url = format!("http://127.0.0.1:{port}/cached/manifest.json");
+        let fresh_url = format!("http://127.0.0.1:{port}/fresh/manifest.json");
+        store
+            .install_addon(1, &cached_url, AddonSummary { name: "Cached".into(), ..Default::default() })
+            .unwrap()
+            .unwrap();
+        store
+            .install_addon(1, &fresh_url, AddonSummary { name: "Fresh".into(), ..Default::default() })
+            .unwrap()
+            .unwrap();
+        let cached = manifest("cached.addon");
+        let fresh = manifest("fresh.addon");
+        let disk = serde_json::json!({ disk_key(&cached_url): cached.clone() }).to_string();
+        std::fs::write(
+            dir.join(DISK_FILE),
+            nuvio_sync::crypto::protect(disk.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        let gate = Arc::new(AtomicBool::new(false));
+        let server_gate = gate.clone();
+        let server = std::thread::spawn(move || serve(listener, server_gate, cached, fresh));
+
+        let ctx = AddonContext::new(AddonClient::new().unwrap(), dir.clone());
+        let first = ctx.loaded().await.unwrap();
+        assert_eq!(first.manifests.len(), 1, "cached addon paints first");
+        assert_eq!(first.manifests[0].id, "cached.addon");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut loaded_count = None;
+        while std::time::Instant::now() < deadline {
+            let loaded = ctx.loaded().await.unwrap();
+            if loaded.manifests.iter().any(|m| m.id == "fresh.addon") {
+                loaded_count = Some(loaded.manifests.len());
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        gate.store(true, Ordering::SeqCst);
+        let _ = server.join();
+        assert_eq!(loaded_count, Some(2), "the new addon joins the list in the background");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

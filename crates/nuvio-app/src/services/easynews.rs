@@ -73,7 +73,7 @@ fn push_unique(out: &mut Vec<String>, value: String) {
     }
 }
 
-/// What to ask Easynews for. Like Knaben, a show is searched as `s01e03` and `s01`.
+/// What to ask Easynews for. A show is searched as `s01e03` and `s01`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
     pub title: String,

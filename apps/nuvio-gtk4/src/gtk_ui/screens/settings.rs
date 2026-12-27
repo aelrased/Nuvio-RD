@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-const SECTION_IDS: &[&str] = &[
+pub(crate) const SECTION_IDS: &[&str] = &[
     "account",
     "parental",
     "collections",
@@ -47,7 +47,7 @@ const SECTION_IDS: &[&str] = &[
 ];
 
 /// The original app's settings menu: five categories, one group open at a time.
-const GROUPS: &[(&str, &[&str])] = &[
+pub(crate) const GROUPS: &[(&str, &[&str])] = &[
     ("you", &["account", "parental"]),
     (
         "look",
@@ -79,9 +79,13 @@ pub struct SettingsScreen {
     pages: RefCell<Vec<(String, GtkBox)>>,
     /// Profile chip in the side nav; its identity follows the active profile.
     profile_badge: RefCell<Option<(Rc<AvatarView>, Label)>>,
+    profile_box: RefCell<Option<GtkBox>>,
+    profile_subtitle: RefCell<Option<Label>>,
     on_usenet_play: Rc<dyn Fn(String, String)>,
     on_browse_server: Rc<dyn Fn(String, String)>,
-    lang: &'static str,
+    on_language: Rc<dyn Fn()>,
+    /// Sync run started from this page finished: refresh the screens the account changed.
+    on_sync_applied: Rc<dyn Fn(&[String])>,
 }
 
 impl SettingsScreen {
@@ -89,7 +93,8 @@ impl SettingsScreen {
         core: Arc<AppCore>,
         on_usenet_play: Rc<dyn Fn(String, String)>,
         on_browse_server: Rc<dyn Fn(String, String)>,
-        lang: &'static str,
+        on_language: Rc<dyn Fn()>,
+        on_sync_applied: Rc<dyn Fn(&[String])>,
     ) -> Rc<Self> {
         let root = GtkBox::new(Orientation::Horizontal, 0);
         root.set_direction(crate::gtk_ui::i18n::text_direction());
@@ -105,6 +110,8 @@ impl SettingsScreen {
 
         // Profile chip, settings search and the grouped menu (web `.settings-nav`).
         let mut profile_badge = None;
+        let mut profile_box_saved = None;
+        let mut profile_subtitle_saved = None;
         if let Some(profile) = core
             .app_store
             .profiles()
@@ -134,6 +141,8 @@ impl SettingsScreen {
             profile_box.append(&text);
             profile_box.append(&avatar.root);
             nav.append(&profile_box);
+            profile_box_saved = Some(profile_box);
+            profile_subtitle_saved = Some(subtitle);
             profile_badge = Some((avatar, name));
         }
         let nav_search = Entry::new();
@@ -179,9 +188,12 @@ impl SettingsScreen {
             built: Cell::new(false),
             pages: RefCell::new(Vec::new()),
             profile_badge: RefCell::new(profile_badge),
+            profile_box: RefCell::new(profile_box_saved),
+            profile_subtitle: RefCell::new(profile_subtitle_saved),
             on_usenet_play,
             on_browse_server,
-            lang,
+            on_language,
+            on_sync_applied,
         });
         {
             let screen = screen.clone();
@@ -199,8 +211,21 @@ impl SettingsScreen {
         self.show("account");
     }
 
-    /// Profile changed: the pages show per-profile data, so build them again on the next visit.
+    /// Profile or interface language changed: rebuild the pages on the next visit.
     pub fn invalidate(&self) {
+        let direction = crate::gtk_ui::i18n::text_direction();
+        self.root.set_direction(direction);
+        self.nav_list.set_direction(direction);
+        self.nav_search.set_direction(direction);
+        self.nav_search
+            .set_placeholder_text(Some(&t("ابحث في الإعدادات")));
+        if let Some(profile_box) = self.profile_box.borrow().as_ref() {
+            profile_box.set_direction(direction);
+        }
+        if let Some(subtitle) = self.profile_subtitle.borrow().as_ref() {
+            subtitle.set_text(&t("إعدادات هذا الملف الشخصي"));
+            subtitle.set_xalign(crate::gtk_ui::i18n::start_align());
+        }
         if let Some((avatar, name)) = self.profile_badge.borrow().as_ref() {
             if let Some(profile) = self
                 .core
@@ -212,6 +237,7 @@ impl SettingsScreen {
                 avatar.set_profile(&profile);
                 name.set_text(&profile.name);
             }
+            name.set_xalign(crate::gtk_ui::i18n::start_align());
         }
         while let Some(child) = self.content.first_child() {
             self.content.remove(&child);
@@ -222,6 +248,43 @@ impl SettingsScreen {
         self.nav_buttons.borrow_mut().clear();
         self.pages.borrow_mut().clear();
         self.built.set(false);
+    }
+
+    /// The page currently selected (used to restore it after the UI is rebuilt for a new language).
+    pub fn current_page(&self) -> Option<String> {
+        if !self.built.get() {
+            return None;
+        }
+        self.content
+            .visible_child_name()
+            .map(|name| name.to_string())
+    }
+
+    /// The expanded navigation group, restore alongside `current_page`.
+    pub fn current_group(&self) -> Option<String> {
+        self.open_group.borrow().clone()
+    }
+
+    pub fn set_open_group(self: &Rc<Self>, group: Option<&str>) {
+        let next = group.map(str::to_string);
+        if *self.open_group.borrow() == next {
+            return;
+        }
+        *self.open_group.borrow_mut() = next;
+        if self.built.get() {
+            self.build_nav_list();
+            if let Some(page) = self.content.visible_child_name() {
+                self.show(&page);
+            }
+        }
+    }
+
+    /// Whether a page id can be selected after the settings pages were built.
+    pub fn has_page(&self, id: &str) -> bool {
+        if SECTION_IDS.contains(&id) {
+            return true;
+        }
+        self.pages.borrow().iter().any(|(page, _)| page == id)
     }
 
     fn build(self: &Rc<Self>) {
@@ -282,7 +345,7 @@ impl SettingsScreen {
 
         if !query.is_empty() {
             for id in SECTION_IDS {
-                let label = tr(self.lang, id);
+                let label = tr(crate::gtk_ui::i18n::current_code(), id);
                 if !label.to_lowercase().contains(&query) {
                     continue;
                 }
@@ -297,7 +360,7 @@ impl SettingsScreen {
             head.add_css_class("nav-group-head");
             let row = GtkBox::new(Orientation::Horizontal, 10);
             row.set_direction(crate::gtk_ui::i18n::text_direction());
-            let label = Label::new(Some(tr(self.lang, group_id)));
+            let label = Label::new(Some(tr(crate::gtk_ui::i18n::current_code(), group_id)));
             label.set_hexpand(true);
             label.set_xalign(crate::gtk_ui::i18n::start_align());
             let chevron = Label::new(Some(if open.as_deref() == Some(*group_id) {
@@ -328,7 +391,7 @@ impl SettingsScreen {
             self.nav_list.append(&head);
             if open.as_deref() == Some(*group_id) {
                 for id in *sections {
-                    self.append_nav_item(id, tr(self.lang, id), true);
+                    self.append_nav_item(id, tr(crate::gtk_ui::i18n::current_code(), id), true);
                 }
             }
         }
@@ -381,60 +444,62 @@ impl SettingsScreen {
             .vexpand(true)
             .child(&body)
             .build();
+        scroll.set_direction(crate::gtk_ui::i18n::text_direction());
         page.append(&scroll);
         (page, body)
     }
 
     fn collections_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "collections"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "collections"));
         collections_editor::build(self.core.clone(), body);
         page
     }
 
     fn details_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "details"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "details"));
         details_settings::build(self.core.clone(), body);
         page
     }
 
     fn language_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "language"));
-        shell_settings::build_language(self.core.clone(), body);
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "language"));
+        shell_settings::build_language(self.core.clone(), body, self.on_language.clone());
         page
     }
 
     fn catalog_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "catalog"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "catalog"));
         shell_settings::build_catalog(self.core.clone(), body);
         page
     }
 
     fn parental_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "parental"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "parental"));
         parental_settings::build(self.core.clone(), body);
         page
     }
 
     fn services_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "services"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "services"));
         services_settings::build_services(self.core.clone(), self.root.clone(), body);
         page
     }
 
     fn usenet_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "usenet"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "usenet"));
         usenet_settings::build(self.core.clone(), body, self.on_usenet_play.clone());
         page
     }
 
     fn debrid_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "debrid"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "debrid"));
         services_settings::build_debrid(self.core.clone(), body);
         page
     }
 
     fn account_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "account"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "account"));
+        let on_sync_applied = self.on_sync_applied.clone();
         let state_line = Label::new(None);
         let email_line = Label::new(None);
         let sync_line = Label::new(None);
@@ -542,6 +607,7 @@ impl SettingsScreen {
             let password = password.clone();
             let message = message.clone();
             let reload = reload_fn.clone();
+            let on_sync_applied = on_sync_applied.clone();
             sign_in.connect_clicked(move |_| {
                 let (user, pass) = (email.text().to_string(), password.text().to_string());
                 if user.trim().is_empty() || pass.is_empty() {
@@ -552,6 +618,7 @@ impl SettingsScreen {
                 let core = core.clone();
                 let message = message.clone();
                 let reload = reload.clone();
+                let on_sync_applied = on_sync_applied.clone();
                 run_blocking(
                     "nuvio-sign-in",
                     {
@@ -562,20 +629,21 @@ impl SettingsScreen {
                                     .sign_in(&user, &pass)
                                     .await
                                     .map_err(|e| e.to_string())?;
-                                let _ = core
+                                let report = core
                                     .account
                                     .sync(core.active_profile(), false)
                                     .await
                                     .map_err(|e| e.to_string())?;
-                                Ok::<(), String>(())
+                                Ok::<Vec<String>, String>(report.changed)
                             })
                         }
                     },
                     move |result| match result {
-                        Ok(()) => {
+                        Ok(changed) => {
                             message.set_text(&t("تم تسجيل الدخول والمزامنة."));
                             core.addons.invalidate();
                             reload();
+                            on_sync_applied(&changed);
                         }
                         Err(error) => message.set_text(&crate::gtk_ui::i18n::t_fmt(
                             "تعذّر الدخول: {}",
@@ -645,44 +713,52 @@ impl SettingsScreen {
             let core = self.core.clone();
             let message = message.clone();
             let reload = reload_fn.clone();
+            let on_sync_applied = on_sync_applied.clone();
             sync_now.connect_clicked(move |_| {
                 message.set_text(&t("جارٍ المزامنة…"));
                 let core = core.clone();
                 let core_done = core.clone();
                 let message = message.clone();
                 let reload = reload.clone();
+                let on_sync_applied = on_sync_applied.clone();
                 run_blocking(
                     "nuvio-sync-now",
                     move || {
-                        core.runtime
+                        let report = core
+                            .runtime
                             .block_on(core.account.sync(core.active_profile(), false))
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| e.to_string())?;
+                        Ok::<(usize, usize, Vec<String>), String>((
+                            report.sent,
+                            report.received,
+                            report.changed,
+                        ))
                     },
                     move |result| match result {
-                        Ok(report) => {
+                        Ok((sent, received, changed)) => {
                             message.set_text(&crate::gtk_ui::i18n::t_fmt(
                                 "تمت المزامنة: أُرسل {} واستُقبل {} (تغيّرت: {})",
                                 &[
-                                    format!("{}", report.sent),
-                                    format!("{}", report.received),
+                                    format!("{sent}"),
+                                    format!("{received}"),
                                     format!(
                                         "{}",
-                                        if report.changed.is_empty() {
+                                        if changed.is_empty() {
                                             t("لا شيء")
                                         } else {
-                                            report.changed.join(", ")
+                                            changed.join(", ")
                                         }
                                     ),
                                 ],
                             ));
-                            if report
-                                .changed
+                            if changed
                                 .iter()
                                 .any(|key| key == "addons" || key == "profiles")
                             {
                                 core_done.addons.invalidate();
                             }
                             reload();
+                            on_sync_applied(&changed);
                         }
                         Err(error) => message.set_text(&crate::gtk_ui::i18n::t_fmt(
                             "تعذّرت المزامنة: {}",
@@ -696,9 +772,15 @@ impl SettingsScreen {
     }
 
     fn addons_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "addons"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "addons"));
         let profile = self.core.active_profile();
-        let addons = self.core.app_store.addons(profile).unwrap_or_default();
+        let addon_profile = self
+            .core
+            .app_store
+            .profiles()
+            .map(|all| all.addon_profile(profile))
+            .unwrap_or(profile);
+        let addons = self.core.app_store.addons(addon_profile).unwrap_or_default();
         let scrapers = self.core.plugins.view(profile).scrapers.len();
         let catalogs: usize = addons
             .iter()
@@ -830,7 +912,13 @@ impl SettingsScreen {
                 list_arc.remove(&child);
             }
             let profile = screen.core.active_profile();
-            let Ok(addons) = screen.core.app_store.addons(profile) else {
+            let addon_profile = screen
+                .core
+                .app_store
+                .profiles()
+                .map(|all| all.addon_profile(profile))
+                .unwrap_or(profile);
+            let Ok(addons) = screen.core.app_store.addons(addon_profile) else {
                 return;
             };
             if addons.is_empty() {
@@ -1002,7 +1090,7 @@ impl SettingsScreen {
     }
 
     fn playback_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "playback"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "playback"));
         let settings = self
             .core
             .app_store
@@ -1056,7 +1144,7 @@ impl SettingsScreen {
         }
         body.append(&row(&t("ملء الشاشة/النسبة"), &resize));
 
-        // VyseTV's "user sources only": hide the built-in Knaben and Easynews groups.
+        // VyseTV's "user sources only": hide the built-in Easynews and IPTV groups.
         let user_sources_only = Switch::new();
         user_sources_only.set_active(settings.player.user_sources_only);
         {
@@ -1072,14 +1160,39 @@ impl SettingsScreen {
         }
         body.append(&row(&t("مصادر المستخدم فقط"), &user_sources_only));
         let sources_note = Label::new(Some(&t(
-            "يخفي المصادر المدمجة (Knaben وEasynews) من نافذة المصادر، فتبقى إضافاتك والسكريبتات وUsenet فقط. يُطبّق عند فتح المصادر من جديد.",
+            "يخفي المصادر المدمجة (Easynews وIPTV) من نافذة المصادر، فتبقى إضافاتك والسكريبتات وUsenet فقط. يُطبّق عند فتح المصادر من جديد.",
         )));
         sources_note.add_css_class("muted");
         sources_note.set_wrap(true);
         sources_note.set_max_width_chars(90);
-        sources_note.set_xalign(1.0);
+        sources_note.set_xalign(crate::gtk_ui::i18n::start_align());
         sources_note.set_halign(Align::Fill);
         body.append(&sources_note);
+
+        // Built-in IPTV VOD (saved Xtream portals) in the Sources window.
+        let iptv_sources = Switch::new();
+        iptv_sources.set_active(settings.player.iptv_sources_enabled);
+        {
+            let core = self.core.clone();
+            iptv_sources.connect_state_set(move |_, active| {
+                let _ = core
+                    .app_store
+                    .update_profile_settings(core.active_profile(), |settings| {
+                        settings.player.iptv_sources_enabled = active;
+                    });
+                glib::Propagation::Proceed
+            });
+        }
+        body.append(&row(&t("مصادر IPTV"), &iptv_sources));
+        let iptv_note = Label::new(Some(&t(
+            "يبحث في أفلام ومسلسلات سيرفرات Xtream وقوائم M3U المضافة من نافذة المصادر. أوقفه لإخفاء مجموعة IPTV. يُطبّق عند فتح المصادر من جديد.",
+        )));
+        iptv_note.add_css_class("muted");
+        iptv_note.set_wrap(true);
+        iptv_note.set_max_width_chars(90);
+        iptv_note.set_xalign(crate::gtk_ui::i18n::start_align());
+        iptv_note.set_halign(Align::Fill);
+        body.append(&iptv_note);
 
         // Preferred audio/subtitle languages (BCP-47 or "device"/"none").
         let audio_lang = Entry::new();
@@ -1780,13 +1893,13 @@ impl SettingsScreen {
 
     fn plugins_page(self: &Rc<Self>) -> GtkBox {
         self.import_legacy_plugins();
-        let (page, body) = self.page(tr(self.lang, "plugins"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "plugins"));
         plugins_manager::build(self.core.clone(), body);
         page
     }
 
     fn servers_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "servers"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "servers"));
         let list = GtkBox::new(Orientation::Vertical, 6);
         list.set_direction(crate::gtk_ui::i18n::text_direction());
         body.append(&list);
@@ -1941,7 +2054,7 @@ impl SettingsScreen {
     }
 
     fn fonts_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "fonts"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "fonts"));
         let settings = self
             .core
             .app_store
@@ -2026,7 +2139,7 @@ impl SettingsScreen {
     }
 
     fn updates_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "updates"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "updates"));
         let version = env!("CARGO_PKG_VERSION");
         let repository = std::env::var("NUVIO_UPDATE_REPOSITORY").ok();
         for line in [
@@ -2109,9 +2222,9 @@ impl SettingsScreen {
         page
     }
 
-    /// Settings → Network: encrypted DNS provider, applied app-wide (including Knaben's lookups).
+    /// Settings → Network: encrypted DNS provider, applied app-wide (including built-in source lookups).
     fn network_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "network"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "network"));
         let saved = network::settings(&self.core.app_store);
         let card = GtkBox::new(Orientation::Vertical, 12);
         card.set_direction(crate::gtk_ui::i18n::text_direction());
@@ -2237,7 +2350,7 @@ impl SettingsScreen {
         }
         card.append(&status);
         let note = Label::new(Some(&t(
-            "يشمل هذا طلبات التطبيق (الإضافات، المصادر، الترجمة، الحساب، الديبرد، Knaben) والروابط التي يمررها للمشغّل. لا يشمل ملفات الفيديو المفتوحة مباشرة من مضيفها ولا تنزيلات التورنت؛ استخدم إعدادات DNS في النظام لتلك. التغيير يُطبّق على الطلبات الجديدة فورًا، وبشكل كامل بعد إعادة تشغيل التطبيق.",
+            "يشمل هذا طلبات التطبيق (الإضافات، المصادر، الترجمة، الحساب، الديبرد) والروابط التي يمررها للمشغّل. لا يشمل ملفات الفيديو المفتوحة مباشرة من مضيفها ولا تنزيلات التورنت؛ استخدم إعدادات DNS في النظام لتلك. التغيير يُطبّق على الطلبات الجديدة فورًا، وبشكل كامل بعد إعادة تشغيل التطبيق.",
         )));
         note.add_css_class("muted");
         note.set_wrap(true);
@@ -2249,7 +2362,7 @@ impl SettingsScreen {
     }
 
     fn continue_watching_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "continuewatching"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "continuewatching"));
         let settings = self
             .core
             .app_store
@@ -2323,7 +2436,7 @@ impl SettingsScreen {
     }
 
     fn streams_settings_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "streams"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "streams"));
         let settings = self
             .core
             .app_store
@@ -2397,13 +2510,12 @@ impl SettingsScreen {
     }
 
     fn licenses_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "licenses"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "licenses"));
         for line in [
             "Nuvio GTK4 — GPL-3.0-only.",
             "libmpv — GPL-2.0-or-later (runtime).",
             "Nuvio Engine (libtorrent) — BSD-3-Clause.",
             "nuvio-usenet engine — GPL-3.0 (NuvioMedia/nuvio-usenet-engine); see its NOTICE.md and licenses/.",
-            "Knaben — knaben.org search index; torrent metadata only.",
             "Easynews — the user's own subscription; searches run from this device.",
             "This product uses the TMDB API but is not endorsed or certified by TMDB.",
         ] {
@@ -2418,7 +2530,7 @@ impl SettingsScreen {
     }
 
     fn about_page(self: &Rc<Self>) -> GtkBox {
-        let (page, body) = self.page(tr(self.lang, "about"));
+        let (page, body) = self.page(tr(crate::gtk_ui::i18n::current_code(), "about"));
         for line in [
             t("Nuvio GTK4 — عميل GTK4 أصلي (Linux)."),
             t("المشغل: libmpv عبر mpv_render_context (Wayland/X11) بدون GTK3 أو WebKit."),
