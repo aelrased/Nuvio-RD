@@ -29,7 +29,7 @@ Open [Releases](https://github.com/haaihond/NuvioDesktop-rs/releases) and choose
 | --- | --- | --- |
 | Windows x64 | `Nuvio RD-…-x64-Setup.exe` | Run the installer. It includes the playback runtime. |
 | Debian or Ubuntu x64 | `nuvio-rd_…_amd64.deb` | Install the local file with APT to include system dependencies. |
-| macOS Apple Silicon | `Nuvio RD-…-arm64.dmg` | Install mpv with Homebrew, open the disk image and drag Nuvio RD into Applications. The app is unnotarized. |
+| macOS Apple Silicon / Intel | `Nuvio RD-…-arm64.dmg` / `Nuvio RD-…-x86_64.dmg` | Open the disk image and drag Nuvio RD into Applications. The DMG includes libmpv and the Usenet engine. The app is ad-hoc signed and unnotarized, so right-click → Open on first launch. |
 
 ## Install from source
 
