@@ -381,33 +381,14 @@ pub fn search_url(
     if let Some((name, value)) = &id_param {
         set_query_parameter(&mut builder, name, value);
     } else {
-        // Query the way release names are spelled: "Amélie" and "Marvel's" are posted as Amelie and Marvels.
-        let Some(title) = request
-            .title
-            .as_ref()
-            .map(|title| {
-                NON_WORD
-                    .replace_all(&release_spelling(title, true), " ")
-                    .trim()
-                    .to_owned()
-            })
-            .filter(|title| !title.trim().is_empty())
-        else {
-            return Ok(None);
-        };
         if !has("q") {
             if !caps.search_available {
                 return Ok(None);
             }
             set_query_parameter(&mut builder, "t", "search");
         }
-        let query = if request.series {
-            match (request.season, request.episode) {
-                (Some(season), Some(episode)) => format!("{title} S{season:02}E{episode:02}"),
-                _ => title,
-            }
-        } else {
-            title
+        let Some(query) = title_query(request) else {
+            return Ok(None);
         };
         set_query_parameter(&mut builder, "q", &query);
         if !request.series
@@ -432,6 +413,51 @@ pub fn search_url(
             set_query_parameter(&mut builder, "ep", &episode.to_string());
         }
     }
+    set_query_parameter(&mut builder, "cat", if request.series { "5000" } else { "2000" });
+    set_query_parameter(&mut builder, "limit", &caps.limit.clamp(1, 100).to_string());
+    set_query_parameter(&mut builder, "offset", &offset.to_string());
+    Ok(Some(builder))
+}
+
+/// The title query for an indexer: release spelling, with the episode for a series.
+fn title_query(request: &UsenetSearchRequest) -> Option<String> {
+    // Query the way release names are spelled: "Amélie" and "Marvel's" are posted as Amelie and Marvels.
+    let title = request
+        .title
+        .as_ref()
+        .map(|title| {
+            NON_WORD
+                .replace_all(&release_spelling(title, true), " ")
+                .trim()
+                .to_owned()
+        })
+        .filter(|title| !title.trim().is_empty())?;
+    Some(if request.series {
+        match (request.season, request.episode) {
+            (Some(season), Some(episode)) => format!("{title} S{season:02}E{episode:02}"),
+            _ => title,
+        }
+    } else {
+        title
+    })
+}
+
+/// A general Newznab `search` by title for indexers that accept `q` on `tvsearch`/`movie` but
+/// return nothing there while their general search finds the releases (NZBAtlas does this).
+pub fn search_url_general(
+    indexer: &UsenetIndexer,
+    request: &UsenetSearchRequest,
+    caps: &NewznabCapabilities,
+    offset: i32,
+) -> Result<Option<Url>, NewznabError> {
+    if !caps.search_available {
+        return Ok(None);
+    }
+    let Some(query) = title_query(request) else {
+        return Ok(None);
+    };
+    let mut builder = api_url(indexer, "search")?;
+    set_query_parameter(&mut builder, "q", &query);
     set_query_parameter(&mut builder, "cat", if request.series { "5000" } else { "2000" });
     set_query_parameter(&mut builder, "limit", &caps.limit.clamp(1, 100).to_string());
     set_query_parameter(&mut builder, "offset", &offset.to_string());
@@ -850,7 +876,11 @@ fn contradicts_year(release: &str, year: i32, title_words: &[String]) -> bool {
 
 fn title_variants(request: &UsenetSearchRequest) -> Vec<Vec<String>> {
     let mut variants: Vec<String> = Vec::new();
-    for title in [&request.title, &request.original_title].into_iter().flatten() {
+    let titles = [&request.title, &request.original_title]
+        .into_iter()
+        .flatten()
+        .chain(request.other_titles.iter().flatten());
+    for title in titles {
         for spelled in [words(title, true), words(title, false)] {
             if !spelled.is_empty() && !variants.contains(&spelled) {
                 variants.push(spelled);
@@ -1025,6 +1055,7 @@ fn series_titles(show: &UsenetSearchRequest) -> Vec<Vec<String>> {
     title_variants(&UsenetSearchRequest {
         title: show.title.clone(),
         original_title: show.original_title.clone(),
+        other_titles: show.other_titles.clone(),
         ..Default::default()
     })
 }

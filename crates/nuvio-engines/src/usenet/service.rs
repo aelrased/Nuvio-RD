@@ -625,20 +625,41 @@ impl BuiltInUsenetService {
                 ..by_title.clone()
             });
         }
-        for attempt in attempts {
+        for attempt in &attempts {
             if !matches!(
-                protocol::search_url(indexer, &attempt, caps, 0, false),
+                protocol::search_url(indexer, attempt, caps, 0, false),
                 Ok(Some(_))
             ) {
                 continue;
             }
-            let found = match self.client.search(indexer, &attempt, caps, results).await {
+            let found = match self.client.search(indexer, attempt, caps, results).await {
                 Ok(found) => match check {
                     Some(check) => check(found),
                     None => found,
                 },
                 Err(error @ NewznabError::Cooldown(_)) => return Err(error),
                 // The first search succeeded; a failed later attempt only means nothing more was found.
+                Err(_) => continue,
+            };
+            if !found.is_empty() {
+                return Ok(Some(found));
+            }
+        }
+        // Some indexers accept `q` on tvsearch/movie but answer nothing there; their general
+        // search still indexes the releases by title.
+        for attempt in &attempts {
+            if !matches!(
+                protocol::search_url_general(indexer, attempt, caps, 0),
+                Ok(Some(_))
+            ) {
+                continue;
+            }
+            let found = match self.client.search_general(indexer, attempt, caps, results).await {
+                Ok(found) => match check {
+                    Some(check) => check(found),
+                    None => found,
+                },
+                Err(error @ NewznabError::Cooldown(_)) => return Err(error),
                 Err(_) => continue,
             };
             if !found.is_empty() {

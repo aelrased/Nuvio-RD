@@ -156,7 +156,7 @@ impl NewznabClient {
         };
         let id_search = protocol::is_id_search(&url);
         let episode = async {
-            self.pages(indexer, url, request, caps, results, false)
+            self.pages(indexer, url, request, caps, results, false, false)
                 .await
                 .map(|releases| {
                     releases
@@ -182,6 +182,25 @@ impl NewznabClient {
             .into_iter()
             .chain(season.unwrap_or_default())
             .filter(|release| seen.insert(release.nzb_url.clone()))
+            .collect())
+    }
+
+    /// A general `search` by title, for indexers whose `tvsearch`/`movie` accepts `q` but returns
+    /// nothing while their general search finds the releases.
+    pub async fn search_general(
+        &self,
+        indexer: &UsenetIndexer,
+        request: &UsenetSearchRequest,
+        caps: &NewznabCapabilities,
+        results: i32,
+    ) -> Result<Vec<UsenetRelease>, NewznabError> {
+        let Some(url) = protocol::search_url_general(indexer, request, caps, 0)? else {
+            return Ok(Vec::new());
+        };
+        let releases = self.pages(indexer, url, request, caps, results, false, true).await?;
+        Ok(releases
+            .into_iter()
+            .filter(|release| protocol::matches(release, request, false, false))
             .collect())
     }
 
@@ -229,7 +248,7 @@ impl NewznabClient {
                 }
             }
         }
-        let releases = match self.pages(indexer, url, request, caps, results, true).await {
+        let releases = match self.pages(indexer, url, request, caps, results, true, false).await {
             Ok(releases) => releases,
             // Some indexers reject season-only searches; remember it so each episode does not retry.
             Err(error) if error.is_search_rejection() => Vec::new(),
@@ -254,6 +273,7 @@ impl NewznabClient {
         caps: &NewznabCapabilities,
         results: i32,
         whole_season: bool,
+        general: bool,
     ) -> Result<Vec<UsenetRelease>, NewznabError> {
         if results < 0 {
             return Err(NewznabError::Other("Invalid fetch limit".into()));
@@ -277,7 +297,12 @@ impl NewznabClient {
             let mut next = if offset == 0 {
                 url.clone()
             } else {
-                match protocol::search_url(indexer, request, caps, offset, whole_season)? {
+                let next = if general {
+                    protocol::search_url_general(indexer, request, caps, offset)?
+                } else {
+                    protocol::search_url(indexer, request, caps, offset, whole_season)?
+                };
+                match next {
                     Some(next) => next,
                     None => break,
                 }

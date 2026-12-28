@@ -549,7 +549,14 @@ impl UsenetSidecar {
                 "fastMkvStartup": configuration.fast_mkv_startup,
                 "fastNzbFetch": configuration.fast_nzb_fetch,
                 "cacheNzb": configuration.cache_nzb,
-                "allowPrivateNetwork": configuration.allow_private_network,
+                // Easynews rows are fetched through the app's own loopback NZB relay. That relay is
+                // created by the app, so allow it for those sessions without turning on self-hosted
+                // servers for every addon-provided address.
+                "allowPrivateNetwork": configuration.allow_private_network
+                    || (stream.easynews.is_some()
+                        && stream.nzb_url.as_deref().is_some_and(|url| {
+                            url.trim().starts_with("http://127.0.0.1:")
+                        })),
                 "holeFilling": configuration.hole_filling,
                 "maxMissingArticles": configuration.max_missing_articles,
                 "maxConsecutiveMissing": configuration.max_consecutive_missing,
