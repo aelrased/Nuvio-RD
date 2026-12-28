@@ -106,7 +106,6 @@ fn wait_for_previous(root: &Path) {
     }
 }
 /// Where libmpv keeps its compiled shaders (`mpv_shader_cache_dir` in the release).
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn shader_cache() -> Option<String> {
     let folder = app_dir(&dirs::cache_dir()?, HostOs::current()).join("Cache/mpv-shaders");
     std::fs::create_dir_all(&folder).ok()?;
