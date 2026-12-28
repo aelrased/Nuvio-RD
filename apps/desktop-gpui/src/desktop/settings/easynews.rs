@@ -102,9 +102,16 @@ impl Player {
                 note(say(cx, "settings_easynews_username_desc")).into_any_element()
             }),
         };
-        self.ask_text(question, |text, v, cx| {
-            v.save_easynews(|settings| settings.username = text, cx)
-        }, cx);
+        self.ask_text(
+            question,
+            |text, v, cx| {
+                v.save_easynews(|settings| settings.username = text, cx);
+                if v.app().native_settings.text_error.is_empty() {
+                    v.drop_setting_dialog(cx);
+                }
+            },
+            cx,
+        );
     }
 
     fn ask_easynews_password(&mut self, cx: &mut Context<Self>) {
@@ -118,8 +125,15 @@ impl Player {
                 note(say(cx, "settings_easynews_password_desc")).into_any_element()
             }),
         };
-        self.ask_text(question, |text, v, cx| {
-            v.save_easynews(|settings| settings.password = text, cx)
-        }, cx);
+        self.ask_text(
+            question,
+            |text, v, cx| {
+                v.save_easynews(|settings| settings.password = text, cx);
+                if v.app().native_settings.text_error.is_empty() {
+                    v.drop_setting_dialog(cx);
+                }
+            },
+            cx,
+        );
     }
 }

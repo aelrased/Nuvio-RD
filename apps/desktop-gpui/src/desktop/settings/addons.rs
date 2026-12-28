@@ -1,12 +1,13 @@
 //! Settings → Content & Discovery → Addons (`AddonsPage.svelte`): the addons of the profile, in the
-//! order they are asked, with built-in Usenet at its place among them once it is set up.
+//! order they are asked, with built-in Usenet and IPTV at their places once they are set up.
 use super::controls::{Dialog, fill, label, say, words};
 use super::pieces::{badge, handle, is_dragged, landing, lone_switch, primary_button, surface_card};
 use super::*;
 use crate::locale_format::Arg;
 use gpui::{AnyElement, ObjectFit, rgba, svg};
+use crate::services::source_order::{self, Builtins, Place};
 use nuvio_core::addons::AddonManifest;
-use nuvio_engines::usenet::{model::UsenetSourceConfiguration, order};
+use nuvio_engines::usenet::model::UsenetSourceConfiguration;
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -15,7 +16,9 @@ use std::{
 /// The list whose rows can be dragged.
 const LIST: &str = "addons";
 /// Stands for built-in Usenet among the addresses of the addons.
-const USENET: &str = "built-in-usenet";
+const USENET: &str = source_order::USENET_ID;
+/// Stands for built-in IPTV among the addresses of the addons.
+const IPTV: &str = source_order::IPTV_ID;
 /// What the storage calls an addon of the primary profile, which only that one changes.
 const PRIMARY: &str = "profile_primary_addons_required";
 const CONFIGURE: u32 = 0xefb8c8;
@@ -31,6 +34,7 @@ pub(in crate::desktop) struct Ui {
     refreshing: HashSet<String>,
     errors: HashMap<String, String>,
     usenet: Option<Usenet>,
+    iptv: Option<Iptv>,
 }
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 impl Ui {
@@ -71,6 +75,23 @@ impl Usenet {
         })
     }
 }
+/// The switch and the place of built-in IPTV.
+#[derive(Clone)]
+struct Iptv {
+    enabled: bool,
+    above: Option<Vec<String>>,
+    before_usenet: bool,
+}
+impl Iptv {
+    /// It is listed once an Xtream portal is saved in Live TV.
+    fn of(data: &Data) -> Option<Self> {
+        (!data.iptv_portals().is_empty()).then(|| Self {
+            enabled: data.iptv_source_enabled(),
+            above: data.iptv_addons_above(),
+            before_usenet: data.iptv_before_usenet(),
+        })
+    }
+}
 
 fn on_addons(a: &Desktop) -> bool {
     matches!(&a.page, Page::Section(Section::Addons))
@@ -95,7 +116,14 @@ pub(in crate::desktop) fn load(v: &mut Player, cx: &mut Context<Player>) {
     let a = v.app();
     a.native_settings.addons = Ui::default();
     let Some(data) = a.data.clone() else { return };
-    v.addon_work(move |_| Ok(Usenet::of(&data)), |ui, found| ui.usenet = found, cx);
+    v.addon_work(
+        move |_| Ok((Usenet::of(&data), Iptv::of(&data))),
+        |ui, (usenet, iptv)| {
+            ui.usenet = usenet;
+            ui.iptv = iptv;
+        },
+        cx,
+    );
 }
 
 impl Player {
@@ -198,26 +226,52 @@ impl Player {
     }
 
     /// `reorderRows`: takes the row `moving` to the place of `onto`, passing the ones between them
-    /// one by one. Passing an addon is the place of built-in Usenet, which stays on this device;
-    /// two addons that change places are the order that the account has too.
+    /// one by one. Passing an addon is the place of built-in Usenet or IPTV, which stays on this
+    /// device; two addons that change places are the order that the account has too.
     fn move_addon_row(&mut self, moving: &str, onto: &str, cx: &mut Context<Self>) {
         let a = self.app();
-        let ui = &mut a.native_settings.addons;
         let before: Vec<_> = a.addons.iter().map(|one| one.manifest_url.clone()).collect();
-        let above = ui.usenet.as_ref().map(|usenet| usenet.above.clone());
-        let Some((after, placed)) = moved(&before, above.as_ref(), moving, onto) else {
+        let builtins = builtins(&a.native_settings.addons);
+        let Some(result) = source_order::moved(&before, &builtins, moving, onto) else {
             return;
         };
-        if let Some(usenet) = ui.usenet.as_mut()
-            && placed != usenet.above
+        let usenet_above = result.usenet.clone().flatten();
+        let iptv_above = result.iptv.clone().flatten();
+        let iptv_before = result.iptv_before_usenet;
+        let usenet_changed = builtins
+            .usenet
+            .as_ref()
+            .is_some_and(|place| place.above != usenet_above);
+        let iptv_changed = builtins.iptv.as_ref().is_some_and(|place| {
+            place.above != iptv_above || builtins.iptv_before_usenet != iptv_before
+        });
         {
-            usenet.above.clone_from(&placed);
-            self.change_usenet_sources(move |config| config.addons_above = placed, cx);
+            let ui = &mut self.app().native_settings.addons;
+            if usenet_changed
+                && let Some(usenet) = ui.usenet.as_mut()
+            {
+                usenet.above = usenet_above.clone();
+            }
+            if iptv_changed
+                && let Some(iptv) = ui.iptv.as_mut()
+            {
+                iptv.above = iptv_above.clone();
+                iptv.before_usenet = iptv_before;
+            }
         }
-        if after != before {
+        if usenet_changed {
+            self.change_usenet_sources(move |config| config.addons_above = usenet_above, cx);
+        }
+        if iptv_changed {
+            self.change_iptv_order(iptv_above, iptv_before, cx);
+        }
+        if result.addon_urls != before {
             let a = self.app();
-            let place = |one: &ManagedAddon| after.iter().position(|address| *address == one.manifest_url);
+            let place = |one: &ManagedAddon| {
+                result.addon_urls.iter().position(|address| *address == one.manifest_url)
+            };
             a.addons.sort_by_key(place);
+            let after = result.addon_urls;
             self.change_addons(
                 move |data| {
                     let done = data.addons().reorder(&after);
@@ -274,6 +328,31 @@ impl Player {
         } else {
             self.change_usenet_sources(move |config| config.enabled = on, cx);
         }
+    }
+
+    fn change_iptv_order(
+        &mut self,
+        above: Option<Vec<String>>,
+        before_usenet: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let work = move |data: &Data| {
+            data.save_iptv_addons_above(above.as_deref())?;
+            data.save_iptv_before_usenet(before_usenet)?;
+            Ok(Iptv::of(data))
+        };
+        self.addon_work(work, |ui, found| ui.iptv = found, cx);
+    }
+    fn toggle_iptv(&mut self, cx: &mut Context<Self>) {
+        let Some(iptv) = &self.app().native_settings.addons.iptv else {
+            return;
+        };
+        let on = !iptv.enabled;
+        let work = move |data: &Data| {
+            data.save_iptv_source_enabled(on)?;
+            Ok(Iptv::of(data))
+        };
+        self.addon_work(work, |ui, found| ui.iptv = found, cx);
     }
 
     fn configure_installed_addon(&mut self, selected: String, cx: &mut Context<Self>) {
@@ -464,48 +543,30 @@ fn stored(data: &Data, manifest: AddonManifest) -> Result<Found> {
     Ok(Found::Installed(manifest, data.addon_list()?))
 }
 
-/// The rows of the list, by address.
-fn rows(a: &Desktop) -> Vec<String> {
-    let mut rows: Vec<_> = a.addons.iter().map(|one| one.manifest_url.clone()).collect();
-    if let Some(usenet) = &a.native_settings.addons.usenet {
-        let at = order::index(&rows, usenet.above.as_deref());
-        rows.insert(at.min(rows.len()), USENET.to_owned());
+/// The places of the built-in sources in the Addons list.
+fn builtins(ui: &Ui) -> Builtins {
+    Builtins {
+        usenet: ui.usenet.as_ref().map(|usenet| Place {
+            above: usenet.above.clone(),
+        }),
+        iptv: ui.iptv.as_ref().map(|iptv| Place {
+            above: iptv.above.clone(),
+        }),
+        iptv_before_usenet: ui.iptv.as_ref().is_some_and(|iptv| iptv.before_usenet),
     }
-    rows
 }
-/// The addons and those above built-in Usenet once the row `moving` is at the place of `onto`.
-type Order = (Vec<String>, Option<Vec<String>>);
-fn moved(addons: &[String], usenet: Option<&Option<Vec<String>>>, moving: &str, onto: &str) -> Option<Order> {
-    let mut addons = addons.to_vec();
-    let Some(above) = usenet else {
-        let from = addons.iter().position(|one| one == moving)?;
-        let to = addons.iter().position(|one| one == onto)?;
-        let row = addons.remove(from);
-        addons.insert(to, row);
-        return (from != to).then_some((addons, None));
-    };
-    let mut above = above.clone();
-    let place = |addons: &[String], above: &Option<Vec<String>>, row: &str| {
-        let usenet = order::index(addons, above.as_deref());
-        if row == USENET {
-            return Some(usenet);
-        }
-        let at = addons.iter().position(|one| one == row)?;
-        Some(if at < usenet { at } else { at + 1 })
-    };
-    let from = place(&addons, &above, moving)?;
-    let to = place(&addons, &above, onto)?;
-    let address = (moving != USENET).then_some(moving);
-    for _ in 0..from.abs_diff(to) {
-        let usenet = order::index(&addons, above.as_deref());
-        let step = order::move_item(&addons, usenet, address, if to > from { 1 } else { -1 })?;
-        if step.addon_urls == addons {
-            above = Some(step.addons_above);
-        } else {
-            addons = step.addon_urls;
-        }
-    }
-    (from != to).then_some((addons, above))
+
+/// The rows of the list, by address, with each configured built-in at its place.
+fn rows(a: &Desktop) -> Vec<String> {
+    let urls: Vec<String> = a.addons.iter().map(|one| one.manifest_url.clone()).collect();
+    source_order::rows(&urls, &builtins(&a.native_settings.addons))
+        .into_iter()
+        .map(|row| match row {
+            source_order::Row::Addon(url) => url,
+            source_order::Row::Usenet => USENET.to_owned(),
+            source_order::Row::Iptv => IPTV.to_owned(),
+        })
+        .collect()
 }
 
 pub(in crate::desktop) fn screen(a: &Desktop, cx: &Context<Player>) -> Div {
@@ -529,10 +590,11 @@ pub(in crate::desktop) fn screen(a: &Desktop, cx: &Context<Player>) -> Div {
     });
     let row = |key: String| {
         let addon = a.addons.iter().find(|one| one.manifest_url == key);
-        let card = match (addon, &ui.usenet) {
-            (Some(addon), _) => addon_card(addon, compact, a, cx),
-            (None, Some(usenet)) => usenet_card(usenet, compact, a, cx),
-            (None, None) => return None,
+        let card = match (addon, &ui.usenet, &ui.iptv) {
+            (Some(addon), _, _) => addon_card(addon, compact, a, cx),
+            (None, Some(usenet), _) if key == USENET => usenet_card(usenet, compact, a, cx),
+            (None, _, Some(iptv)) if key == IPTV => iptv_card(iptv, compact, a, cx),
+            _ => return None,
         };
         let card = card.id(ElementId::Name(format!("addon-row-{key}").into()));
         let card = landing(card, LIST, key.clone(), a, cx, move |moving, v, cx| {
@@ -703,6 +765,24 @@ fn usenet_card(usenet: &Usenet, compact: bool, a: &Desktop, cx: &Context<Player>
             a,
         ))
         .child(actions([grip(USENET, name, cx)]))
+}
+
+/// Built-in IPTV among the addons: its place sets where portal movies and series are listed.
+fn iptv_card(iptv: &Iptv, compact: bool, a: &Desktop, cx: &Context<Player>) -> Div {
+    let name = say(cx, "iptv_builtin_addon_title");
+    let about = (!compact).then(|| say(cx, "iptv_builtin_addon_desc").to_owned());
+    let switch = lone_switch("addon-iptv", name, iptv.enabled, a, cx, |v, cx| {
+        v.toggle_iptv(cx)
+    });
+    surface_card(a)
+        .child(head(
+            glyph("material:smartDisplay", true),
+            name.into(),
+            about,
+            switch,
+            a,
+        ))
+        .child(actions([grip(IPTV, name, cx)]))
 }
 
 /// `InstalledAddonCard`.
@@ -994,30 +1074,35 @@ mod tests {
     #[test]
     fn a_row_goes_to_the_place_it_was_let_go_at() {
         let list = |names: &str| names.chars().map(String::from).collect::<Vec<_>>();
-        let order = |usenet: Option<&Option<Vec<String>>>, moving: &str, onto: &str| {
-            moved(&list("abc"), usenet, moving, onto).map(|(addons, above)| (addons.concat(), above))
+        let builtins = |usenet: Option<Option<Vec<String>>>| Builtins {
+            usenet: usenet.map(|above| Place { above }),
+            ..Default::default()
+        };
+        let order = |usenet: Option<Option<Vec<String>>>, moving: &str, onto: &str| {
+            source_order::moved(&list("abc"), &builtins(usenet), moving, onto)
+                .map(|moved| (moved.addon_urls.concat(), moved.usenet.flatten()))
         };
         assert_eq!(order(None, "a", "c"), Some(("bca".into(), None)));
         assert_eq!(order(None, "c", "a"), Some(("cab".into(), None)));
         assert_eq!(order(None, "b", "b"), None);
         // Usenet is under every addon until it is moved, and moving it changes no addon.
         let last = None;
-        let first = order(Some(&last), USENET, "a").unwrap();
+        let first = order(Some(last), USENET, "a").unwrap();
         assert_eq!(first, ("abc".into(), Some(vec![])));
         let after_b = Some(list("ab"));
         assert_eq!(
-            order(Some(&after_b), USENET, "a"),
+            order(Some(after_b.clone()), USENET, "a"),
             Some(("abc".into(), Some(vec![])))
         );
         // An addon that passes it changes which are above it, and nothing in the account.
         assert_eq!(
-            order(Some(&after_b), "c", USENET),
+            order(Some(after_b.clone()), "c", USENET),
             Some(("abc".into(), Some(list("abc"))))
         );
         // From the top to the bottom it passes two addons and Usenet.
-        let (addons, above) = order(Some(&after_b), "a", "c").unwrap();
+        let (addons, above) = order(Some(after_b), "a", "c").unwrap();
         assert_eq!(addons, "bca");
-        let place = order::index(&list(&addons), above.as_deref());
+        let place = nuvio_engines::usenet::order::index(&list(&addons), above.as_deref());
         assert_eq!(place, 1);
     }
 }

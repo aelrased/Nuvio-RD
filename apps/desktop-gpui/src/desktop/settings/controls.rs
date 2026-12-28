@@ -844,7 +844,7 @@ impl Player {
         self.ask_in(Field::SettingText, String::new(), show, submit, cx);
     }
     /// A dialog with `field` in it, which has `text` in it already.
-    pub(super) fn ask_in(
+    pub(in crate::desktop) fn ask_in(
         &mut self,
         field: Field,
         text: String,
@@ -971,10 +971,17 @@ impl Player {
         }
         if matches!(
             a.fields.focus,
-            Some(Field::SettingText | Field::SettingSecret | Field::SettingArea | Field::Form(_))
+            Some(
+                Field::SettingText
+                    | Field::SettingSecret
+                    | Field::SettingArea
+                    | Field::LiveTvParentalPin
+                    | Field::Form(_)
+            )
         ) {
             a.fields.focus = None;
             a.fields.marked = None;
+            a.fields.pending_focus.set(false);
         }
         if let Some(then) = closed.closed {
             then(self, cx);

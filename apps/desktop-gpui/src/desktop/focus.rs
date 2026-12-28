@@ -30,6 +30,7 @@ impl Inputs {
             Field::Email,
             Field::Password,
             Field::Pin,
+            Field::LiveTvParentalPin,
             Field::Search,
             Field::Addon,
             Field::PluginRepository,

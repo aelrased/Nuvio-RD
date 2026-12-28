@@ -2,6 +2,7 @@
 //! addon channels and ESPN live matches. Ported from NuvioAstra's `services/{livetv,m3u,epg,
 //! matches}.rs` and `gtk_ui/xtream.rs` (UI-free).
 
+pub mod adult;
 pub mod channels;
 pub mod epg;
 pub mod m3u;

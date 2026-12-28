@@ -75,9 +75,6 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    // Before anything opens a store or a log: bring a previous `Nuvio-rs` installation over.
-    services::migrate_previous_app_dirs();
-
     let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
     if let launch::Launch::App(link) = &launch
         && let Ok(root) = services::app_data_root()

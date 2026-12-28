@@ -10,6 +10,7 @@ use nuvio_iptv::m3u::{self, Playlist};
 use nuvio_iptv::xtream::{self, Category, Episode, Portal, Section, VodItem};
 use nuvio_net::{HttpClient, NetConfig};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use nuvio_iptv::matches::Match;
 use nuvio_iptv::xmltv;
 use std::collections::{HashMap, HashSet};
@@ -65,6 +66,13 @@ fn unix_now() -> u64 {
 
 const CATALOG_SYNC_HOURS: u64 = 24;
 const AUTO_SYNC_KEY: &str = "iptv_auto_sync";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) struct ParentalSettings {
+    pub pin_set: bool,
+    pub hide_channels: bool,
+    pub hide_library: bool,
+}
 
 fn cached_section_path(profile: i32, portal_id: &str, section: Section) -> Option<PathBuf> {
     let cache = dirs::cache_dir()?;
@@ -173,6 +181,118 @@ impl Data {
                 &serde_json::to_string(favorites).map_err(err)?,
             )
             .map_err(err)
+    }
+
+    fn parental_key(&self, name: &str) -> String {
+        format!("iptv_parental_{name}.profile_{}", self.profile)
+    }
+
+    pub fn iptv_parental(&self) -> ParentalSettings {
+        let pin_set = self
+            .db
+            .get_setting(&self.parental_key("pin"))
+            .ok()
+            .flatten()
+            .is_some_and(|value| !value.is_empty());
+        let flag = |name: &str| {
+            self.db
+                .get_setting(&self.parental_key(name))
+                .ok()
+                .flatten()
+                .map_or(true, |value| value != "false")
+        };
+        ParentalSettings {
+            pin_set,
+            hide_channels: flag("hide_channels"),
+            hide_library: flag("hide_library"),
+        }
+    }
+
+    /// Saves a 4–8 digit PIN, hashed with a random salt, for child protection. The first PIN
+    /// turns both protections on.
+    pub fn save_iptv_parental_pin(&self, pin: &str) -> Result<()> {
+        let pin = pin.trim();
+        if !(4..=8).contains(&pin.len()) || !pin.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("The PIN must be 4 to 8 digits.".into());
+        }
+        let was_set = self
+            .db
+            .get_setting(&self.parental_key("pin"))
+            .ok()
+            .flatten()
+            .is_some_and(|value| !value.is_empty());
+        let salt = uuid::Uuid::new_v4().simple().to_string();
+        let mut hasher = Sha256::new();
+        hasher.update(salt.as_bytes());
+        hasher.update(b":");
+        hasher.update(pin.as_bytes());
+        let digest = hasher.finalize();
+        let stored = format!("v1:{salt}:{:x}", digest);
+        self.db
+            .set_setting(&self.parental_key("pin"), &stored)
+            .map_err(err)?;
+        if !was_set {
+            self.save_iptv_parental_hide_channels(true)?;
+            self.save_iptv_parental_hide_library(true)?;
+        }
+        Ok(())
+    }
+
+    pub fn verify_iptv_parental_pin(&self, pin: &str) -> bool {
+        let Some(stored) = self
+            .db
+            .get_setting(&self.parental_key("pin"))
+            .ok()
+            .flatten()
+            .filter(|value| !value.is_empty())
+        else {
+            return false;
+        };
+        let Some(rest) = stored.strip_prefix("v1:") else {
+            return false;
+        };
+        let Some((salt, expected)) = rest.split_once(':') else {
+            return false;
+        };
+        let mut hasher = Sha256::new();
+        hasher.update(salt.as_bytes());
+        hasher.update(b":");
+        hasher.update(pin.trim().as_bytes());
+        let actual = format!("{:x}", hasher.finalize());
+        let same = actual.len() == expected.len()
+            && actual
+                .bytes()
+                .zip(expected.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0;
+        same
+    }
+
+    pub fn save_iptv_parental_hide_channels(&self, hide: bool) -> Result<()> {
+        self.db
+            .set_setting(
+                &self.parental_key("hide_channels"),
+                if hide { "true" } else { "false" },
+            )
+            .map_err(err)
+    }
+
+    pub fn save_iptv_parental_hide_library(&self, hide: bool) -> Result<()> {
+        self.db
+            .set_setting(
+                &self.parental_key("hide_library"),
+                if hide { "true" } else { "false" },
+            )
+            .map_err(err)
+    }
+
+    pub fn remove_iptv_parental_pin(&self) -> Result<()> {
+        for name in ["pin", "hide_channels", "hide_library"] {
+            self.db
+                .remove_setting(&self.parental_key(name))
+                .map_err(err)?;
+        }
+        Ok(())
     }
 
     /// Reads a playlist's entries: an HTTP(S) URL or a local `.m3u` file (at most 40 MB).
@@ -378,6 +498,68 @@ impl Data {
             .set_setting(
                 &format!("{AUTO_SYNC_KEY}.profile_{}", self.profile),
                 if enabled { "true" } else { "false" },
+            )
+            .map_err(err)
+    }
+
+    fn iptv_source_key(&self, key: &str) -> String {
+        format!("{key}.profile_{}", self.profile)
+    }
+
+    /// Whether the built-in IPTV group is asked for streams. It is on by default once a portal
+    /// is saved, and can be turned off in Add-ons without removing the portal from Live TV.
+    pub fn iptv_source_enabled(&self) -> bool {
+        self.db
+            .get_setting(&self.iptv_source_key("iptv_source_enabled"))
+            .ok()
+            .flatten()
+            .map(|value| value != "false")
+            .unwrap_or(true)
+    }
+
+    pub fn save_iptv_source_enabled(&self, enabled: bool) -> Result<()> {
+        self.db
+            .set_setting(
+                &self.iptv_source_key("iptv_source_enabled"),
+                if enabled { "true" } else { "false" },
+            )
+            .map_err(err)
+    }
+
+    /// The addons listed above built-in IPTV, by URL; `None` keeps it after every addon.
+    pub fn iptv_addons_above(&self) -> Option<Vec<String>> {
+        self.db
+            .get_setting(&self.iptv_source_key("iptv_addons_above"))
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+    }
+
+    pub fn save_iptv_addons_above(&self, above: Option<&[String]>) -> Result<()> {
+        let key = self.iptv_source_key("iptv_addons_above");
+        match above {
+            Some(above) => self
+                .db
+                .set_setting(&key, &serde_json::to_string(above).map_err(err)?)
+                .map_err(err),
+            None => self.db.remove_setting(&key).map_err(err),
+        }
+    }
+
+    /// Whether IPTV is listed before built-in Usenet when both have the same addons above them.
+    pub fn iptv_before_usenet(&self) -> bool {
+        self.db
+            .get_setting(&self.iptv_source_key("iptv_before_usenet"))
+            .ok()
+            .flatten()
+            .is_some_and(|value| value == "true")
+    }
+
+    pub fn save_iptv_before_usenet(&self, before: bool) -> Result<()> {
+        self.db
+            .set_setting(
+                &self.iptv_source_key("iptv_before_usenet"),
+                if before { "true" } else { "false" },
             )
             .map_err(err)
     }

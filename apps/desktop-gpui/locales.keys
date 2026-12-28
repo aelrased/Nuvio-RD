@@ -3047,6 +3047,8 @@ settings_easynews_note
 settings_easynews_engine_missing
 
 compose_nav_live_tv
+iptv_builtin_addon_desc
+iptv_builtin_addon_title
 live_tv_loading
 live_tv_reload
 live_tv_tab_channels

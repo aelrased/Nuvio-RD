@@ -99,6 +99,11 @@ pub fn merge(channels: Vec<Channel>) -> Vec<Channel> {
 
 /// Category names with their channel counts, A–Z, [`FALLBACK_CATEGORY`] last.
 pub fn categories(channels: &[Channel]) -> Vec<(String, usize)> {
+    categories_filtered(channels.iter())
+}
+
+/// The same for any iterator of channels, so hidden channels can be skipped without cloning.
+pub fn categories_filtered<'a>(channels: impl Iterator<Item = &'a Channel>) -> Vec<(String, usize)> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for channel in channels {
         let genres: Vec<&String> = channel

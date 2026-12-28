@@ -39,6 +39,7 @@ pub(crate) mod search;
 pub(crate) mod setting_values;
 pub(crate) mod settings;
 pub(crate) mod shuffle;
+pub(crate) mod source_order;
 pub(crate) mod stream_policy;
 pub(crate) mod stream_search;
 pub(crate) mod subtitle_fonts;
@@ -53,7 +54,7 @@ use nuvio_addons::{AddonClient, AddonRepository, CatalogRequest};
 use nuvio_core::{
     addons::{AddonCatalog, AddonManifest, ManagedAddon},
     meta::{MetaDetails, MetaPreview},
-    paths::{HostOs, app_dir, migrate_previous_dir},
+    paths::{HostOs, app_dir},
     streams::StreamItem,
 };
 use nuvio_net::{HttpClient, NetConfig};
@@ -77,30 +78,6 @@ pub(crate) fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
-}
-
-/// Moves the data, cache and log folders of the previous name (`Nuvio-rs`) to `Nuvio RD` once,
-/// so profiles, catalogs and saved portals carry over after the rename.
-pub(crate) fn migrate_previous_app_dirs() {
-    let os = HostOs::current();
-    let main_base = match os {
-        HostOs::Linux => dirs::config_dir(),
-        HostOs::MacOs | HostOs::Windows => dirs::data_dir(),
-    };
-    if let Some(base) = main_base {
-        migrate_previous_dir(&base, os);
-    }
-    if let Some(base) = dirs::cache_dir() {
-        migrate_previous_dir(&base, os);
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(base) = dirs::state_dir() {
-        migrate_previous_dir(&base, os);
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(home) = dirs::home_dir() {
-        migrate_previous_dir(&home.join("Library").join("Logs"), os);
-    }
 }
 
 /// Same base-directory choice as the previous desktop client on each OS.

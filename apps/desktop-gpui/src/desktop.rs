@@ -235,6 +235,7 @@ enum Field {
     PortalPassword,
     PlaylistName,
     PlaylistSource,
+    LiveTvParentalPin,
     ServerAddress,
     ServerUsername,
     ServerPassword,
@@ -277,6 +278,7 @@ struct Fields {
     portal_password: String,
     playlist_name: String,
     playlist_source: String,
+    live_tv_parental_pin: String,
     server_address: String,
     server_username: String,
     server_password: String,
@@ -328,6 +330,7 @@ impl Fields {
             Field::PortalPassword => &self.portal_password,
             Field::PlaylistName => &self.playlist_name,
             Field::PlaylistSource => &self.playlist_source,
+            Field::LiveTvParentalPin => &self.live_tv_parental_pin,
             Field::ServerAddress => &self.server_address,
             Field::ServerUsername => &self.server_username,
             Field::ServerPassword => &self.server_password,
@@ -363,6 +366,7 @@ impl Fields {
             Field::PortalPassword => &mut self.portal_password,
             Field::PlaylistName => &mut self.playlist_name,
             Field::PlaylistSource => &mut self.playlist_source,
+            Field::LiveTvParentalPin => &mut self.live_tv_parental_pin,
             Field::ServerAddress => &mut self.server_address,
             Field::ServerUsername => &mut self.server_username,
             Field::ServerPassword => &mut self.server_password,
@@ -1210,6 +1214,7 @@ impl Player {
                     // These are written over the player, which has keys of its own.
                     Field::PlaybackPartyMessage | Field::SegmentStart | Field::SegmentEnd => {}
                     Field::SettingsSearch => {} // The results follow what is typed.
+                    Field::LiveTvParentalPin => live_tv::submit_parental_pin(self, cx),
                     Field::LiveTvSearch
                     | Field::LiveTvCategorySearch
                     | Field::PortalName

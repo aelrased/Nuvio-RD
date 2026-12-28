@@ -4,8 +4,8 @@
 //! Settings action to open one; the port writes its file to:
 //!
 //! - Windows: `%LOCALAPPDATA%\Nuvio RD\logs`
-//! - Linux: `$XDG_STATE_HOME/nuvio-rd/logs` (`~/.local/state/nuvio-rd/logs`; inside the Flatpak,
-//!   `~/.var/app/<app id>/.local/state/nuvio-rd/logs`)
+//! - Linux: `$XDG_STATE_HOME/Nuvio RD/logs` (`~/.local/state/Nuvio RD/logs`; inside the Flatpak,
+//!   `~/.var/app/<app id>/.local/state/Nuvio RD/logs`)
 //! - macOS: `~/Library/Logs/Nuvio RD`
 //!
 //! `nuvio-rd.log` is the current launch. Each launch, and each file that reaches
@@ -446,14 +446,14 @@ mod tests {
         );
         assert_eq!(
             log_dir_for(HostOs::Linux, env(&[("HOME", "/home/u")])),
-            Some(PathBuf::from("/home/u/.local/state/nuvio-rd/logs"))
+            Some(PathBuf::from("/home/u/.local/state/Nuvio RD/logs"))
         );
         assert_eq!(
             log_dir_for(
                 HostOs::Linux,
                 env(&[("HOME", "/home/u"), ("XDG_STATE_HOME", "/state")])
             ),
-            Some(PathBuf::from("/state/nuvio-rd/logs"))
+            Some(PathBuf::from("/state/Nuvio RD/logs"))
         );
         // A relative XDG_STATE_HOME is ignored.
         assert_eq!(
@@ -461,7 +461,7 @@ mod tests {
                 HostOs::Linux,
                 env(&[("HOME", "/home/u"), ("XDG_STATE_HOME", "state")])
             ),
-            Some(PathBuf::from("/home/u/.local/state/nuvio-rd/logs"))
+            Some(PathBuf::from("/home/u/.local/state/Nuvio RD/logs"))
         );
         assert_eq!(
             log_dir_for(HostOs::MacOs, env(&[("HOME", "/Users/u")])),

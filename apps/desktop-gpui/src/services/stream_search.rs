@@ -21,7 +21,6 @@ use nuvio_engines::{
     servers::models::ServerItemRef,
     usenet::{
         easynews as easynews_engine,
-        order::source_order,
         streams::{BUILT_IN_USENET_GROUP_ID, BUILT_IN_USENET_GROUP_NAME},
     },
 };
@@ -683,7 +682,8 @@ impl Data {
             None => None,
         };
         let portals = self.iptv_portals();
-        let xtream = if !portals.is_empty()
+        let xtream = if self.iptv_source_enabled()
+            && !portals.is_empty()
             && (meta.kind.eq_ignore_ascii_case("movie") || numbers.0.is_some())
         {
             let year = meta.release_info.as_deref().and_then(|info| {
@@ -718,12 +718,16 @@ impl Data {
         let debrid = self.debrid_settings();
         let names: Vec<_> = addons.iter().map(|addon| addon.name.clone()).collect();
         let urls: Vec<_> = addons.iter().map(|addon| addon.url.clone()).collect();
-        let installed_order = source_order(
-            &names,
-            &urls,
-            usenet.as_ref().map(|_| BUILT_IN_USENET_GROUP_NAME),
-            usenet.as_ref().and_then(|target| target.addons_above()),
-        );
+        let builtins = super::source_order::Builtins {
+            usenet: usenet.as_ref().map(|target| super::source_order::Place {
+                above: target.addons_above().map(<[String]>::to_vec),
+            }),
+            iptv: xtream.as_ref().map(|_| super::source_order::Place {
+                above: self.iptv_addons_above(),
+            }),
+            iptv_before_usenet: self.iptv_before_usenet(),
+        };
+        let installed_order = super::source_order::source_order(&names, &urls, &builtins);
         // Compiled once for the whole app, on a thread of its own while the sources answer.
         let rules = self.stream_badge_rules();
         let badges = rules.has_import().then(|| compiled_rules(&rules));

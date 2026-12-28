@@ -70,7 +70,7 @@ fn legitimate_sources_stay_allowed() {
         "C:/Users/someone/Videos/movie.mkv",
         "file:///C:/Users/someone/AppData/Roaming/Nuvio RD/downloads/Movie%20(2024).mkv",
         "file:///C:/Videos/%E2%9C%93%20movie.mkv",
-        "file:///home/someone/.config/nuvio-rd/downloads/movie.mkv",
+        "file:///home/someone/.config/Nuvio%20RD/downloads/movie.mkv",
         "/home/someone/movie.mkv",
         // A mapped network drive is the user's own choice and stays a drive path.
         r"Z:\Media\movie.mkv",

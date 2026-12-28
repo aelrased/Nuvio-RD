@@ -377,7 +377,7 @@ fn real_desktop_routes() {
         std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
         Some(base.join("cache"))
     );
-    let config = base.join("config/nuvio-rd");
+    let config = base.join("config/Nuvio RD");
     std::fs::create_dir_all(&config).unwrap();
     let clips = Provider::serve_with_binge(std::fs::read(base.join("clip.mp4")).unwrap(), true);
     clips.include_alternate.store(false, Ordering::Release);

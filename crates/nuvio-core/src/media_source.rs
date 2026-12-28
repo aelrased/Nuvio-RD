@@ -278,7 +278,7 @@ mod tests {
         );
         for path in [
             r"C:\Users\someone\AppData\Roaming\Nuvio RD",
-            "/home/someone/.config/nuvio-rd",
+            "/home/someone/.config/Nuvio RD",
             r"\\?\UNC\fileserver\share",
             r"\\fileserver",
             "",

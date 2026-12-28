@@ -128,7 +128,12 @@ impl Fields {
     pub(super) fn protected(f: Field) -> bool {
         matches!(
             f,
-            Field::Password | Field::MetadataKey | Field::Pin | Field::SettingSecret | Field::ServerPassword
+            Field::Password
+                | Field::MetadataKey
+                | Field::Pin
+                | Field::LiveTvParentalPin
+                | Field::SettingSecret
+                | Field::ServerPassword
         )
     }
     pub(super) fn pointer(&mut self, field: Field, index: usize, extend: bool) {

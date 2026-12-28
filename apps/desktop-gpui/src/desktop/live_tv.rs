@@ -3,12 +3,13 @@
 use super::view::{col, row};
 use super::*;
 use gpui::{AnyElement, Div, ElementId, FontWeight, ObjectFit, Role, Stateful, SharedString, div, px, rgb, rgba, uniform_list};
+use nuvio_iptv::adult;
 use nuvio_iptv::channels::{self as iptv_channels, Channel};
 use nuvio_iptv::epg::{self, EpgStore, EpgView};
 use nuvio_iptv::m3u;
 use nuvio_iptv::matches::{self, Match};
 use nuvio_iptv::xtream::{self, Category, Episode, Portal, PortalAccount, Section, VodItem};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The inline Live TV preview player (the small screen in the right column).
@@ -55,6 +56,8 @@ impl Tab {
 pub(crate) struct State {
     pub tab: Tab,
     pub channels: Vec<Channel>,
+    pub channel_categories: Vec<(String, usize)>,
+    pub adult_channels: HashSet<String>,
     pub playlist_entries: HashMap<String, Vec<m3u::Entry>>,
     pub favorites: Vec<String>,
     pub favorites_only: bool,
@@ -76,6 +79,10 @@ pub(crate) struct State {
     pub section: usize,
     pub categories: Vec<Category>,
     pub items: Vec<VodItem>,
+    pub adult_categories: HashSet<String>,
+    pub adult_items: HashSet<String>,
+    pub vod_counts_all: HashMap<String, usize>,
+    pub vod_counts_visible: HashMap<String, usize>,
     pub vod_category: Option<String>,
     pub xtream_loading: bool,
     pub xtream_error: Option<String>,
@@ -104,6 +111,10 @@ pub(crate) struct State {
     pub sync_message: Option<String>,
     pub editing_portal: Option<String>,
     pub editing_playlist: Option<String>,
+    pub parental: crate::services::iptv::ParentalSettings,
+    pub parental_unlocked: bool,
+    pub parental_prompt_error: Option<String>,
+    pub parental_pending_category: Option<String>,
 }
 
 impl State {
@@ -137,6 +148,8 @@ impl Default for State {
         Self {
             tab: Tab::default(),
             channels: Vec::new(),
+            channel_categories: Vec::new(),
+            adult_channels: HashSet::new(),
             playlist_entries: HashMap::new(),
             favorites: Vec::new(),
             favorites_only: false,
@@ -158,6 +171,10 @@ impl Default for State {
             section: 1,
             categories: Vec::new(),
             items: Vec::new(),
+            adult_categories: HashSet::new(),
+            adult_items: HashSet::new(),
+            vod_counts_all: HashMap::new(),
+            vod_counts_visible: HashMap::new(),
             vod_category: None,
             xtream_loading: false,
             xtream_error: None,
@@ -186,6 +203,10 @@ impl Default for State {
             sync_message: None,
             editing_portal: None,
             editing_playlist: None,
+            parental: Default::default(),
+            parental_unlocked: false,
+            parental_prompt_error: None,
+            parental_pending_category: None,
         }
     }
 }
@@ -194,11 +215,181 @@ fn text(cx: &Context<Player>, key: &str, fallback: &'static str) -> &'static str
     crate::locale::tr(cx, key, fallback)
 }
 
+fn blur_live_inputs(a: &mut Desktop) {
+    if matches!(
+        a.fields.focus,
+        Some(Field::LiveTvParentalPin | Field::LiveTvSearch | Field::LiveTvCategorySearch)
+    ) {
+        a.fields.focus = None;
+        a.fields.marked = None;
+        a.fields.pending_focus.set(false);
+    }
+}
+
+fn hide_adult_channels(a: &Desktop) -> bool {
+    let parental = a.live_tv.parental;
+    parental.pin_set && parental.hide_channels && !a.live_tv.parental_unlocked
+}
+
+fn hide_adult_library(a: &Desktop) -> bool {
+    let parental = a.live_tv.parental;
+    parental.pin_set && parental.hide_library && !a.live_tv.parental_unlocked
+}
+
+fn open_parental_prompt(v: &mut Player, category: Option<String>, cx: &mut Context<Player>) {
+    if v.app().data.is_none() || !v.app().live_tv.parental.pin_set {
+        return;
+    }
+    let a = v.app();
+    a.live_tv.parental_prompt_error = None;
+    a.live_tv.parental_pending_category = category;
+    v.ask_in(
+        Field::LiveTvParentalPin,
+        String::new(),
+        move |a, cx| {
+            let input = super::text_field::input(
+                Field::LiveTvParentalPin,
+                "parental-pin",
+                text(cx, "live_tv_parental_pin_hint", "Enter PIN"),
+                a,
+                cx,
+            )
+            .h(px(44.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgba(0xffffff44))
+            .bg(rgba(0xffffff0a))
+            .text_size(px(15.));
+            super::settings::controls::Dialog {
+                title: text(cx, "live_tv_parental_unlock_title", "Enter parental PIN").into(),
+                error: a.live_tv.parental_prompt_error.clone().unwrap_or_default(),
+                extra: Some(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .text_color(rgb(MUTED_COLOR))
+                                .child(text(
+                                    cx,
+                                    "live_tv_parental_unlock_hint",
+                                    "Enter the PIN to show adult channels and the adult movies & series library.",
+                                )),
+                        )
+                        .child(input)
+                        .into_any_element(),
+                ),
+                buttons: vec![
+                    super::dialog::Button::plain(
+                        text(cx, "live_tv_manage_cancel", "Cancel"),
+                        |v, window, cx| {
+                            v.app().live_tv.parental_prompt_error = None;
+                            v.app().live_tv.parental_pending_category = None;
+                            v.app().fields.get_mut(Field::LiveTvParentalPin).clear();
+                            v.close_setting_dialog(window, cx);
+                        },
+                    ),
+                    super::dialog::Button::accent(
+                        text(cx, "live_tv_parental_unlock", "Unlock"),
+                        |v, _window, cx| submit_parental_pin(v, cx),
+                    ),
+                ],
+                ..Default::default()
+            }
+        },
+        |v, cx| submit_parental_pin(v, cx),
+        cx,
+    );
+    cx.notify();
+}
+
+pub(super) fn submit_parental_pin(v: &mut Player, cx: &mut Context<Player>) {
+    let Some(data) = v.app().data.clone() else { return };
+    let pin = v.app().fields.get(Field::LiveTvParentalPin).trim().to_owned();
+    if data.verify_iptv_parental_pin(&pin) {
+        let a = v.app();
+        a.live_tv.parental_unlocked = true;
+        a.live_tv.parental_prompt_error = None;
+        a.fields.get_mut(Field::LiveTvParentalPin).clear();
+        a.fields.focus = None;
+        a.fields.marked = None;
+        a.fields.pending_focus.set(false);
+        if let Some(category) = a.live_tv.parental_pending_category.take() {
+            a.live_tv.category = Some(category);
+            a.live_tv.favorites_only = false;
+        }
+        v.drop_setting_dialog(cx);
+        cx.notify();
+    } else {
+        let a = v.app();
+        a.live_tv.parental_prompt_error =
+            Some(text(cx, "live_tv_parental_wrong_pin", "Incorrect PIN.").to_owned());
+        a.fields.get_mut(Field::LiveTvParentalPin).clear();
+        a.fields.focus_on(Field::LiveTvParentalPin);
+        cx.notify();
+    }
+}
+
+fn lock_parental(v: &mut Player, cx: &mut Context<Player>) {
+    let a = v.app();
+    a.live_tv.parental_unlocked = false;
+    a.live_tv.stop_preview();
+    a.live_tv.selected = None;
+    a.live_tv.parental_prompt_error = None;
+    a.fields.focus = None;
+    a.fields.marked = None;
+    a.fields.pending_focus.set(false);
+    cx.notify();
+}
+
+fn set_parental_pin(v: &mut Player, cx: &mut Context<Player>) {
+    let Some(data) = v.app().data.clone() else { return };
+    let pin = v.app().fields.get(Field::LiveTvParentalPin).trim().to_owned();
+    match data.save_iptv_parental_pin(&pin) {
+        Ok(()) => {
+            let a = v.app();
+            a.fields.get_mut(Field::LiveTvParentalPin).clear();
+            a.fields.focus = None;
+            a.fields.marked = None;
+            a.fields.pending_focus.set(false);
+            a.live_tv.parental = data.iptv_parental();
+            a.live_tv.parental_unlocked = false;
+            cx.notify();
+        }
+        Err(error) => v.app().notify(error),
+    }
+}
+
+fn remove_parental_pin(v: &mut Player, cx: &mut Context<Player>) {
+    let Some(data) = v.app().data.clone() else { return };
+    match data.remove_iptv_parental_pin() {
+        Ok(()) => {
+            let a = v.app();
+            a.fields.get_mut(Field::LiveTvParentalPin).clear();
+            a.fields.focus = None;
+            a.fields.marked = None;
+            a.fields.pending_focus.set(false);
+            a.live_tv.parental = data.iptv_parental();
+            a.live_tv.parental_unlocked = false;
+            a.live_tv.parental_prompt_error = None;
+            cx.notify();
+        }
+        Err(error) => v.app().notify(error),
+    }
+}
+
 /// Called when the Live TV tab is selected: loads favorites and reloads the channel list.
 pub(super) fn opened(v: &mut Player, cx: &mut Context<Player>) {
     let a = v.app();
     let Some(data) = a.data.clone() else { return };
     a.live_tv.favorites = data.iptv_favorites();
+    a.live_tv.parental = data.iptv_parental();
     reload(v, cx);
     let stale = data
         .iptv_portals()
@@ -277,7 +468,13 @@ fn reload(v: &mut Player, cx: &mut Context<Player>) {
     let work = rt().spawn(async move {
         let addons = data.addon_list()?;
         let (channels, entries, errors) = data.load_live_tv(&addons).await;
-        Ok::<_, String>((channels, entries, errors))
+        let channel_categories = iptv_channels::categories(&channels);
+        let adult_channels: HashSet<String> = channels
+            .iter()
+            .filter(|channel| adult::is_adult_channel(channel))
+            .map(|channel| channel.key.clone())
+            .collect();
+        Ok::<_, String>((channels, channel_categories, adult_channels, entries, errors))
     });
     cx.spawn(async move |this, cx| {
         let done = work.await;
@@ -290,8 +487,10 @@ fn reload(v: &mut Player, cx: &mut Context<Player>) {
             state.loading = false;
             state.loaded = true;
             match done {
-                Ok(Ok((channels, entries, errors))) => {
+                Ok(Ok((channels, channel_categories, adult_channels, entries, errors))) => {
                     state.channels = channels;
+                    state.channel_categories = channel_categories;
+                    state.adult_channels = adult_channels;
                     state.playlist_entries = entries;
                     state.error = (!errors.is_empty()).then(|| errors.join("\n"));
                 }
@@ -868,6 +1067,10 @@ fn open_xtream(v: &mut Player, portal_id: String, section: usize, cx: &mut Conte
     state.xtream_error = None;
     state.items.clear();
     state.categories.clear();
+    state.adult_categories.clear();
+    state.adult_items.clear();
+    state.vod_counts_all.clear();
+    state.vod_counts_visible.clear();
     let sec = match section {
         0 => Section::Live,
         1 => Section::Movies,
@@ -881,7 +1084,29 @@ fn open_xtream(v: &mut Player, portal_id: String, section: usize, cx: &mut Conte
         let catalog = data
             .fetch_catalog_section(&http, &portal, sec, false)
             .await?;
-        Ok::<_, String>((catalog.categories, catalog.items))
+        let adult_categories = adult::adult_category_ids(&catalog.categories);
+        let adult_items: HashSet<String> = catalog
+            .items
+            .iter()
+            .filter(|item| adult::is_adult_item(item, &adult_categories))
+            .map(|item| item.id.clone())
+            .collect();
+        let mut vod_counts_all = HashMap::new();
+        let mut vod_counts_visible = HashMap::new();
+        for item in &catalog.items {
+            *vod_counts_all.entry(item.category_id.clone()).or_insert(0) += 1;
+            if !adult_items.contains(&item.id) {
+                *vod_counts_visible.entry(item.category_id.clone()).or_insert(0) += 1;
+            }
+        }
+        Ok::<_, String>((
+            catalog.categories,
+            catalog.items,
+            adult_categories,
+            adult_items,
+            vod_counts_all,
+            vod_counts_visible,
+        ))
     });
     cx.spawn(async move |this, cx| {
         let account = rt()
@@ -915,9 +1140,20 @@ fn open_xtream(v: &mut Player, portal_id: String, section: usize, cx: &mut Conte
             }
             a.live_tv.xtream_loading = false;
             match done {
-                Ok(Ok((categories, items))) => {
+                Ok(Ok((
+                    categories,
+                    items,
+                    adult_categories,
+                    adult_items,
+                    vod_counts_all,
+                    vod_counts_visible,
+                ))) => {
                     a.live_tv.categories = categories;
                     a.live_tv.items = items;
+                    a.live_tv.adult_categories = adult_categories;
+                    a.live_tv.adult_items = adult_items;
+                    a.live_tv.vod_counts_all = vod_counts_all;
+                    a.live_tv.vod_counts_visible = vod_counts_visible;
                 }
                 Ok(Err(error)) => a.live_tv.xtream_error = Some(error),
                 Err(_) => a.live_tv.xtream_error = Some("The portal did not answer.".into()),
@@ -1331,6 +1567,7 @@ fn muted_text(value: impl Into<SharedString>) -> Div {
 
 fn switch_section(v: &mut Player, tab: Tab, cx: &mut Context<Player>) {
     let a = v.app();
+    blur_live_inputs(a);
     a.live_tv.tab = tab;
     if tab != Tab::Live {
         a.live_tv.stop_preview();
@@ -1520,16 +1757,20 @@ fn top_bar(a: &Desktop, cx: &Context<Player>) -> Div {
         state.tab == Tab::Matches,
         cx,
         |v, cx| {
-            v.app().live_tv.stop_preview();
-            v.app().live_tv.tab = Tab::Matches;
+            let a = v.app();
+            blur_live_inputs(a);
+            a.live_tv.stop_preview();
+            a.live_tv.tab = Tab::Matches;
             ensure_matches(v, cx);
             cx.notify();
         },
     );
     let add_label = text(cx, "live_tv_source_tab_add", "Add source");
     let add = pill("ltv-top-add", add_label, state.tab == Tab::AddSource, cx, |v, cx| {
-        v.app().live_tv.stop_preview();
-        v.app().live_tv.tab = Tab::AddSource;
+        let a = v.app();
+        blur_live_inputs(a);
+        a.live_tv.stop_preview();
+        a.live_tv.tab = Tab::AddSource;
         cx.notify();
     });
     let search = div()
@@ -1615,15 +1856,76 @@ fn list_row(
         .child(content)
 }
 
+/// A category that stays hidden until the parental PIN is entered. Clicking it, or right-clicking
+/// it, asks for the PIN before its channels are shown.
+fn locked_category_row(
+    id: impl Into<ElementId>,
+    name: String,
+    count: usize,
+    is_rtl: bool,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
+    let label = format!("🔒 {name}");
+    let click_name = name.clone();
+    let right_name = name;
+    row()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(format!("{label} (locked)"))
+        .w_full()
+        .flex_none()
+        .justify_between()
+        .cursor_pointer()
+        .px(px(10.))
+        .py(px(9.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(rgba(0xffffff00))
+        .bg(rgba(0xffffff00))
+        .hover(|s| s.bg(rgba(CARD_HOVER)))
+        .when(is_rtl, |r| r.flex_row_reverse())
+        .on_click(cx.listener(move |v, _, _, cx| {
+            cx.stop_propagation();
+            open_parental_prompt(v, Some(click_name.clone()), cx);
+        }))
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |v, _: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                open_parental_prompt(v, Some(right_name.clone()), cx);
+            }),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.5))
+                .text_color(rgb(MUTED_COLOR))
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.5))
+                .text_color(rgb(MUTED_COLOR))
+                .child(count.to_string()),
+        )
+}
+
 fn categories_column(a: &Desktop, cx: &Context<Player>) -> Div {
     let is_rtl = rtl(cx);
     let state = &a.live_tv;
     let query = a.fields.get(Field::LiveTvCategorySearch).trim().to_lowercase();
-    let total = state.channels.len();
+    let hide_adult = hide_adult_channels(a);
+    let total = if hide_adult {
+        state.channels.len().saturating_sub(state.adult_channels.len())
+    } else {
+        state.channels.len()
+    };
     let fav_count = state
-        .channels
+        .favorites
         .iter()
-        .filter(|channel| state.favorites.contains(&channel.key))
+        .filter(|key| !(hide_adult && state.adult_channels.contains(*key)))
         .count();
     let now = now_ms();
     let today_matches = state
@@ -1633,7 +1935,7 @@ fn categories_column(a: &Desktop, cx: &Context<Player>) -> Div {
             game.start_ms >= now - 12 * 3_600_000 && game.start_ms <= now + 36 * 3_600_000
         })
         .count();
-    let mut categories = iptv_channels::categories(&state.channels);
+    let mut categories = state.channel_categories.clone();
     if !query.is_empty() {
         categories.retain(|(name, _)| name.to_lowercase().contains(&query));
     }
@@ -1712,6 +2014,16 @@ fn categories_column(a: &Desktop, cx: &Context<Player>) -> Div {
         ));
     }
     for (index, (name, count)) in categories.iter().enumerate() {
+        if hide_adult && adult::is_adult_text(name) {
+            list.push(locked_category_row(
+                ElementId::Name(format!("ltv-cat-{index}").into()),
+                name.clone(),
+                *count,
+                is_rtl,
+                cx,
+            ));
+            continue;
+        }
         let active = state.category.as_deref() == Some(name.as_str());
         let value = name.clone();
         list.push(list_row(
@@ -1778,13 +2090,18 @@ fn channels_column(a: &Desktop, cx: &Context<Player>) -> Div {
     let state = &a.live_tv;
     let query = a.fields.get(Field::LiveTvSearch).trim().to_string();
     let match_mode = state.match_channels_title.is_some();
+    let hide_adult = hide_adult_channels(a);
     let mut filtered: Vec<usize> = if match_mode {
         state
             .match_channels_keys
             .as_ref()
             .map(|keys| {
                 keys.iter()
-                    .filter_map(|key| state.channels.iter().position(|channel| &channel.key == key))
+                    .filter_map(|key| {
+                        let index = state.channels.iter().position(|channel| &channel.key == key)?;
+                        (!(hide_adult && state.adult_channels.contains(&state.channels[index].key)))
+                            .then_some(index)
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -1795,6 +2112,7 @@ fn channels_column(a: &Desktop, cx: &Context<Player>) -> Div {
             .enumerate()
             .filter_map(|(index, channel)| {
                 ((!state.favorites_only || state.favorites.contains(&channel.key))
+                    && !(hide_adult && state.adult_channels.contains(&channel.key))
                     && channel.in_category(state.category.as_deref())
                     && channel.matches_search(&query))
                 .then_some(index)
@@ -2468,6 +2786,7 @@ fn guide_panel(a: &Desktop, selected: Option<&Channel>, cx: &Context<Player>) ->
 fn vod_body(a: &Desktop, cx: &Context<Player>) -> Div {
     let is_rtl = rtl(cx);
     let state = &a.live_tv;
+    let hide_library = hide_adult_library(a);
     let portals = a
         .data
         .as_ref()
@@ -2619,10 +2938,15 @@ fn vod_body(a: &Desktop, cx: &Context<Player>) -> Div {
         let mut category_list: Vec<Stateful<Div>> = Vec::new();
         let cat_query = a.fields.get(Field::LiveTvCategorySearch).trim().to_lowercase();
         let all_active = state.vod_category.is_none();
+        let visible_total = if hide_library {
+            state.items.len().saturating_sub(state.adult_items.len())
+        } else {
+            state.items.len()
+        };
         category_list.push(list_row(
             "xt-cat-all",
             text(cx, "live_tv_all", "All").to_string(),
-            Some(state.items.len()),
+            Some(visible_total),
             all_active,
             false,
             is_rtl,
@@ -2632,14 +2956,20 @@ fn vod_body(a: &Desktop, cx: &Context<Player>) -> Div {
                 cx.notify();
             },
         ));
-        let category_counts: HashMap<&str, usize> = {
-            let mut counts: HashMap<&str, usize> = HashMap::new();
-            for item in &state.items {
-                *counts.entry(item.category_id.as_str()).or_insert(0) += 1;
-            }
-            counts
+        let category_counts = if hide_library {
+            &state.vod_counts_visible
+        } else {
+            &state.vod_counts_all
         };
+        let visible_categories = state
+            .categories
+            .iter()
+            .filter(|category| !hide_library || !state.adult_categories.contains(&category.id))
+            .count();
         for (index, category) in state.categories.iter().enumerate() {
+            if hide_library && state.adult_categories.contains(&category.id) {
+                continue;
+            }
             if !cat_query.is_empty() && !category.name.to_lowercase().contains(&cat_query) {
                 continue;
             }
@@ -2675,7 +3005,7 @@ fn vod_body(a: &Desktop, cx: &Context<Player>) -> Div {
                             .text_color(rgb(MUTED_COLOR))
                             .child(format!(
                                 "{} {}",
-                                state.categories.len(),
+                                visible_categories,
                                 text(cx, "live_tv_category_unit", "categories")
                             )),
                     ),
@@ -2705,6 +3035,7 @@ fn vod_body(a: &Desktop, cx: &Context<Player>) -> Div {
         let visible: Vec<&VodItem> = state
             .items
             .iter()
+            .filter(|item| !hide_library || !state.adult_items.contains(&item.id))
             .filter(|item| {
                 state
                     .vod_category
@@ -3195,6 +3526,149 @@ fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
                     ))
                 }),
         );
+    let parental = a.live_tv.parental;
+    let unlocked = a.live_tv.parental_unlocked;
+    let mut parental_card = card(a)
+        .child(section_label(text(cx, "live_tv_parental_title", "PARENTAL CONTROLS")))
+        .child(muted_text(text(
+            cx,
+            "live_tv_parental_hint",
+            "Protect children from adult channels and hide the adult movies & series library. Right-click a locked category in Live TV to enter the PIN.",
+        )));
+    if !parental.pin_set {
+        parental_card = parental_card.child(
+            row()
+                .gap(px(8.))
+                .flex_wrap()
+                .when(is_rtl, |r| r.flex_row_reverse())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.))
+                        .child(input_field(
+                            Field::LiveTvParentalPin,
+                            "parental-pin",
+                            text(cx, "live_tv_parental_pin_placeholder", "Set a 4–8 digit PIN"),
+                            a,
+                            cx,
+                        )),
+                )
+                .child(pill(
+                    "parental-set-pin",
+                    text(cx, "live_tv_parental_set_pin", "Set PIN"),
+                    true,
+                    cx,
+                    |v, cx| set_parental_pin(v, cx),
+                )),
+        );
+    } else {
+        parental_card = parental_card.child(
+            row()
+                .gap(px(8.))
+                .flex_wrap()
+                .when(is_rtl, |r| r.flex_row_reverse())
+                .child(pill(
+                    "parental-hide-channels",
+                    if parental.hide_channels {
+                        text(cx, "live_tv_parental_hide_channels_on", "Hide adult channels: On")
+                    } else {
+                        text(cx, "live_tv_parental_hide_channels_off", "Hide adult channels: Off")
+                    },
+                    parental.hide_channels,
+                    cx,
+                    move |v, cx| {
+                        let Some(data) = v.app().data.clone() else { return };
+                        if !v.app().live_tv.parental_unlocked {
+                            open_parental_prompt(v, None, cx);
+                            return;
+                        }
+                        let now = v.app().live_tv.parental;
+                        let _ = data.save_iptv_parental_hide_channels(!now.hide_channels);
+                        v.app().live_tv.parental = data.iptv_parental();
+                        cx.notify();
+                    },
+                ))
+                .child(pill(
+                    "parental-hide-library",
+                    if parental.hide_library {
+                        text(cx, "live_tv_parental_hide_library_on", "Hide adult movies & series: On")
+                    } else {
+                        text(cx, "live_tv_parental_hide_library_off", "Hide adult movies & series: Off")
+                    },
+                    parental.hide_library,
+                    cx,
+                    move |v, cx| {
+                        let Some(data) = v.app().data.clone() else { return };
+                        if !v.app().live_tv.parental_unlocked {
+                            open_parental_prompt(v, None, cx);
+                            return;
+                        }
+                        let now = v.app().live_tv.parental;
+                        let _ = data.save_iptv_parental_hide_library(!now.hide_library);
+                        v.app().live_tv.parental = data.iptv_parental();
+                        cx.notify();
+                    },
+                ))
+                .when(unlocked, |r| {
+                    r.child(pill(
+                        "parental-lock",
+                        text(cx, "live_tv_parental_lock", "Lock now"),
+                        false,
+                        cx,
+                        |v, cx| lock_parental(v, cx),
+                    ))
+                })
+                .when(!unlocked, |r| {
+                    r.child(pill(
+                        "parental-unlock",
+                        text(cx, "live_tv_parental_unlock_button", "Unlock with PIN"),
+                        false,
+                        cx,
+                        |v, cx| open_parental_prompt(v, None, cx),
+                    ))
+                }),
+        );
+        if unlocked {
+            parental_card = parental_card.child(
+                row()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .when(is_rtl, |r| r.flex_row_reverse())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(180.))
+                            .child(input_field(
+                                Field::LiveTvParentalPin,
+                                "parental-new-pin",
+                                text(cx, "live_tv_parental_new_pin", "New PIN (4–8 digits)"),
+                                a,
+                                cx,
+                            )),
+                    )
+                    .child(pill(
+                        "parental-change-pin",
+                        text(cx, "live_tv_parental_change_pin", "Change PIN"),
+                        false,
+                        cx,
+                        |v, cx| set_parental_pin(v, cx),
+                    ))
+                    .child(pill(
+                        "parental-remove-pin",
+                        text(cx, "live_tv_parental_remove_pin", "Remove PIN"),
+                        false,
+                        cx,
+                        |v, cx| remove_parental_pin(v, cx),
+                    )),
+            );
+        } else {
+            parental_card = parental_card.child(muted_text(text(
+                cx,
+                "live_tv_parental_locked_hint",
+                "Enter the PIN to change these settings. Right-click the locked category in Live TV to unlock it.",
+            )));
+        }
+    }
     let auto_sync = data.iptv_auto_sync();
     let syncing = a.live_tv.syncing;
     let sync_card = card(a)
@@ -3252,6 +3726,7 @@ fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
                 .gap(px(14.))
                 .child(portals_card)
                 .child(playlists_card)
+                .child(parental_card)
                 .child(sync_card),
         )
         .into_any_element()
