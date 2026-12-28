@@ -10,19 +10,22 @@ use std::{
 };
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
-const INTRO_LENGTH: Duration = Duration::from_millis(1200);
-const FADE_LENGTH: Duration = Duration::from_millis(400);
-/// The original shows the artwork in a 220 dp square; the asset is 660 px (3x) for HiDPI.
+/// The finished "nuvio" wordmark stays this long before fading, like the original app.
+const HOLD_LENGTH: Duration = Duration::from_millis(420);
+const FADE_LENGTH: Duration = Duration::from_millis(360);
+/// The original shows the artwork in a 220 dp square; the asset is 440 px (2x) for HiDPI.
 const LOGO_SIZE: f32 = 220.;
-const LOGO_EDGE: u32 = 660;
+const LOGO_EDGE: u32 = 440;
+/// Matches the flattened background of the animated GIF so hidden frames have no edge.
+const BACKDROP: u32 = 0x0c0a0c;
 
-static LAUNCH_WEBP: LazyLock<Arc<[u8]>> =
-    LazyLock::new(|| Arc::from(&include_bytes!("../../assets/launch.webp")[..]));
+static LAUNCH_GIF: LazyLock<Arc<[u8]>> =
+    LazyLock::new(|| Arc::from(&include_bytes!("../../assets/launch.gif")[..]));
 
 pub(crate) struct LaunchIntro {
     playback: moving::Player,
-    started: Instant,
-    fade_started: Option<Instant>,
+    /// When the last frame was reached; the hold and fade start from here.
+    ended: Option<Instant>,
     opacity: f32,
     finished: bool,
 }
@@ -34,14 +37,19 @@ impl LaunchIntro {
             return false;
         }
         self.playback.advance(now, cx);
-        let elapsed = now.saturating_duration_since(self.started);
-        if elapsed < INTRO_LENGTH {
+        // Wait for the whole animation (all frames up to the "nuvio" wordmark), then hold it
+        // long enough to be read before fading out, as the original LaunchAnimation does.
+        if !self.playback.over() {
             self.opacity = 1.0;
             return true;
         }
-        let fade_started = *self.fade_started.get_or_insert(now);
-        let progress =
-            now.saturating_duration_since(fade_started).as_secs_f32() / FADE_LENGTH.as_secs_f32();
+        let ended = *self.ended.get_or_insert(now);
+        let held = now.saturating_duration_since(ended);
+        if held < HOLD_LENGTH {
+            self.opacity = 1.0;
+            return true;
+        }
+        let progress = (held - HOLD_LENGTH).as_secs_f32() / FADE_LENGTH.as_secs_f32();
         if progress >= 1.0 {
             self.finished = true;
             self.opacity = 0.0;
@@ -69,13 +77,12 @@ impl Player {
             return;
         }
         let now = Instant::now();
-        let Some(playback) = moving::Player::start(LAUNCH_WEBP.clone(), LOGO_EDGE, now) else {
+        let Some(playback) = moving::Player::start_buffered(LAUNCH_GIF.clone(), LOGO_EDGE, now, 12) else {
             return;
         };
         self.launch_intro = Some(LaunchIntro {
             playback,
-            started: now,
-            fade_started: None,
+            ended: None,
             opacity: 1.0,
             finished: false,
         });
@@ -123,7 +130,7 @@ impl Player {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgb(0x0d0d0d))
+                .bg(rgb(BACKDROP))
                 .opacity(opacity)
                 .child(
                     div()

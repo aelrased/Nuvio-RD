@@ -116,7 +116,17 @@ pub(crate) struct Player {
 }
 impl Player {
     pub(crate) fn start(file: Arc<[u8]>, edge: u32, now: Instant) -> Option<Self> {
-        let (out, frames) = mpsc::sync_channel(1);
+        Self::start_buffered(file, edge, now, 1)
+    }
+    /// The same with `ahead` decoded frames ready: a 60 fps intro needs the decoder to stay ahead
+    /// of the frame clock instead of waiting for every frame to be taken first.
+    pub(crate) fn start_buffered(
+        file: Arc<[u8]>,
+        edge: u32,
+        now: Instant,
+        ahead: usize,
+    ) -> Option<Self> {
+        let (out, frames) = mpsc::sync_channel(ahead.max(1));
         let thread = std::thread::Builder::new().name("moving picture".into());
         thread.spawn(move || play(&file, edge, &out)).ok()?;
         Some(Self {
@@ -152,7 +162,7 @@ impl Player {
     pub(super) fn next(&self, now: Instant) -> Option<Instant> {
         (!self.over).then(|| self.due.max(now + SOON))
     }
-    pub(super) fn over(&self) -> bool {
+    pub(crate) fn over(&self) -> bool {
         self.over
     }
     pub(super) fn away(&self, now: Instant) -> bool {
