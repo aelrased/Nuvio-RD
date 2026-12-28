@@ -10,9 +10,7 @@ A native desktop client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop),
 
 | Live TV | Player |
 | --- | --- |
-| ![Nuvio RD Live TV page](docs/screenshots/live-tv.png) | ![Nuvio RD playing an episode with the seek bar, volume and playback controls visible](docs/screenshots/player.png) |
-| **Picture quality** | **Playback start** |
-| ![Nuvio RD Picture quality settings with enhancement and motion options](docs/screenshots/picture-quality.png) | ![Nuvio RD starting a stream over the episode artwork](docs/screenshots/stream-start.png) |
+| ![Nuvio RD Live TV page](docs/screenshots/live-tv.png) | ![Nuvio RD playing a local video with the seek bar, volume and playback controls visible](docs/screenshots/player.png) |
 
 *Captured on Windows with Nuvio RD.*
 
