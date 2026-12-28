@@ -23,26 +23,14 @@ on:
         options: [dist, release]
         default: dist
         required: true
-      arm64:
-        description: Build Apple Silicon (arm64)
-        type: boolean
-        default: true
-        required: true
-      intel:
-        description: Build Intel (x86_64)
-        type: boolean
-        default: false
-        required: true
 permissions:
   contents: read
 jobs:
   build:
-    if: >-
-      (github.repository == 'haaihond/NuvioDesktop-rs' || github.repository == 'aelrased/Nuvio-RD') &&
-      github.ref == 'refs/heads/main' &&
-      ((matrix.arch == 'arm64' && inputs.arm64) || (matrix.arch == 'x86_64' && inputs.intel))
+    if: (github.repository == 'haaihond/NuvioDesktop-rs' || github.repository == 'aelrased/Nuvio-RD') && github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include:
           - runner: macos-15
