@@ -8,9 +8,9 @@ A native desktop client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop),
 
 **Beta.** Find published builds on [GitHub Releases](https://github.com/haaihond/NuvioDesktop-rs/releases). Choose **Settings → About → Check for updates** to [check for newer betas](docs/updater.md). See the [current test results and known gaps](docs/gpui/CURRENT.md) before relying on a build.
 
-| Live TV | Player |
-| --- | --- |
-| ![Nuvio RD Live TV page](docs/screenshots/live-tv.png) | ![Nuvio RD playing a local video with the seek bar, volume and playback controls visible](docs/screenshots/player.png) |
+| Live TV | Player | Picture quality |
+| --- | --- | --- |
+| ![Nuvio RD Live TV page](docs/screenshots/live-tv-rd.png) | ![Nuvio RD playing a demo video with the seek bar, volume and playback controls visible](docs/screenshots/player-rd.png) | ![Nuvio RD Picture quality settings with enhancement and motion options](docs/screenshots/picture-quality-rd.png) |
 
 *Captured on Windows with Nuvio RD.*
 
