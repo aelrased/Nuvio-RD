@@ -267,6 +267,9 @@ class PackagingMetadata(unittest.TestCase):
         self.args.bundle_only = True
         self.args.runtime = []
         self.args.runtime_license = None
+        engine = self.base / "nuvio-usenet"
+        engine.write_bytes(b"macOS Usenet engine")
+        self.args.engine = [engine]
         with patch.object(pkg, "VERSION", "0.1.0-beta.1"), patch.object(pkg.sys, "platform", "darwin"), patch.object(
             pkg, "output", side_effect=lambda tool, *args: "arm64" if tool == "lipo" else ""
         ):
@@ -281,6 +284,7 @@ class PackagingMetadata(unittest.TestCase):
             self.assertEqual(info[key], "Nuvio RD")
         self.assertEqual((contents / "MacOS" / info["CFBundleExecutable"]).read_bytes(),
                          self.args.binary.read_bytes())
+        self.assertEqual((contents / "MacOS" / "nuvio-usenet").read_bytes(), engine.read_bytes())
         self.assertTrue((contents / "Resources" / (info["CFBundleIconFile"] + ".icns")).is_file())
 
     def test_macho_linkage_rejects_an_unresolved_bundle_dependency(self):

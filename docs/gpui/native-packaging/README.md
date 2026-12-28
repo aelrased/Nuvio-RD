@@ -137,10 +137,20 @@ hard-coded non-system paths is not suitable for bundling unchanged.
 
 ```bash
 python3 "$PY" macos --binary /path/to/nuvio-gpui \
+  --engine /path/to/nuvio-usenet \
   --runtime /trusted/relocatable/libmpv.2.dylib \
   --runtime-license /trusted/RuntimeNotices.txt --output /path/to/new-dmg-output
 # Use --bundle-only to stage an .app for an operator's local signing process.
+
+# On macOS, collect Homebrew/MacPorts libmpv and its non-system dylib closure
+# into a flat relocatable directory:
+bash apps/desktop-gpui/tools/package-native/stage-macos-runtime.sh \
+  --libmpv /path/to/libmpv.2.dylib --output /tmp/macos-runtime \
+  --search "/opt/homebrew/lib:/opt/local/lib"
 ```
+
+Passing `--engine /path/to/nuvio-usenet` installs the pinned macOS Usenet sidecar
+inside the bundle at `Contents/MacOS/nuvio-usenet`.
 
 An optional `--enable-protocol` declares only `nuvio-gpui:` for this bundle.
 Use only when the selected app handles both launch and subsequent Open URL events.
@@ -162,8 +172,9 @@ publishing, signing, notarization, or external service calls are part of this mi
 
 ### Optional engine binaries
 
-The Windows package has the torrent and Usenet engines, the Linux and macOS ones do not. The app probes for the
-vetted sidecar `nuvio-usenet` (`nuvio-usenet.exe` on Windows) and optional torrent runtime
+The Windows package has the torrent and Usenet engines; Linux and macOS accept the Usenet
+sidecar through `--engine /path/to/nuvio-usenet`. The app probes for the vetted sidecar
+`nuvio-usenet` (`nuvio-usenet.exe` on Windows) and optional torrent runtime
 `libnuvio_engine.so`, `libnuvio_engine.dylib`, or `nuvio_engine.dll` next to the executable
 or in a sibling `binaries/` directory. macOS additionally checks the bundle's
 `Contents/Resources/binaries` and `Contents/Resources` for Usenet. Do not copy entire sets

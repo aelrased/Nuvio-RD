@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Run only on a fresh isolated GitHub macOS ARM64 runner.
 set -euo pipefail
-[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == haaihond/NuvioDesktop-rs ]]
+[[ "${GITHUB_ACTIONS:-}" == true ]] || exit 1
+case "${GITHUB_REPOSITORY:-}" in
+  haaihond/NuvioDesktop-rs|aelrased/Nuvio-RD) ;;
+  *) exit 1 ;;
+esac
 [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 [[ "${RUNNER_OS:-}" == macOS && "${RUNNER_ARCH:-}" == ARM64 && "$(uname -m)" == arm64 ]]
 [[ $# == 2 && "$2" =~ ^[0-9a-f]{64}$ ]]

@@ -518,6 +518,19 @@ def validate_macho_links(path, names, exe_rpaths=(), dylib=False):
     return rpaths
 
 
+def mac_engines(given, arches):
+    """Optional macOS Usenet sidecar, installed beside the app executable."""
+    found = {}
+    for path in given:
+        src = artifact(path)
+        if src.name != "nuvio-usenet" or src.name in found:
+            raise ValueError(f"macOS package accepts one nuvio-usenet engine: {src.name}")
+        if not set(arches) <= set(output("lipo", "-archs", src).split()):
+            raise ValueError(f"Usenet engine does not cover every app architecture: {src.name}")
+        found[src.name] = src
+    return found
+
+
 def mac(a, stage, target):
     if sys.platform != "darwin":
         raise ValueError("Build the app bundle and disk image on macOS with Apple tools.")
@@ -525,9 +538,12 @@ def mac(a, stage, target):
     arches = output("lipo", "-archs", binary).strip().split()
     if not arches or not set(arches) <= {"x86_64", "arm64"}:
         raise ValueError("Expected macOS x86_64, arm64, or universal Mach-O.")
+    engines = mac_engines(a.engine, arches)
     bundle = stage / f"{NAME}.app"
     contents = bundle / "Contents"
     put(binary, contents / "MacOS/Nuvio RD", 0o755)
+    for name, src in sorted(engines.items()):
+        put(src, contents / "MacOS" / name, 0o755)
     put(ICONS / "icon.icns", contents / "Resources/Nuvio RD.icns")
     put(ROOT / "LICENSE", contents / "Resources/LICENSE.txt")
     # Runtime filenames are explicitly enumerated and adjacent to the program for its loader.
@@ -584,7 +600,7 @@ def main():
     parser.add_argument("--runtime", action="append", type=Path, default=[])
     parser.add_argument("--runtime-license", type=Path)
     parser.add_argument("--engine", action="append", type=Path, default=[],
-                        help="Linux: nuvio-usenet; Windows: nuvio_engine.dll or nuvio-usenet.exe.")
+                        help="Linux/macOS: nuvio-usenet; Windows: nuvio_engine.dll or nuvio-usenet.exe.")
     parser.add_argument("--speech-runtime", action="append", type=Path, default=[],
                         help="Windows: a DLL of sherpa-onnx, for the folder audiosync-runtime.")
     parser.add_argument("--licenses", type=Path,
@@ -598,8 +614,6 @@ def main():
             raise ValueError("Invalid maintainer field.")
         if a.platform != "macos" and a.bundle_only:
             raise ValueError("--bundle-only is macOS-only.")
-        if a.platform == "macos" and a.engine:
-            raise ValueError("--engine is for Linux and Windows.")
         if a.platform != "windows" and (a.speech_runtime or a.licenses):
             raise ValueError("--speech-runtime and --licenses are for Windows.")
         if a.platform == "linux" and (a.runtime or a.runtime_license):
