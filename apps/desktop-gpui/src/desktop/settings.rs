@@ -26,6 +26,7 @@ pub(super) mod cards;
 mod catalogs;
 pub(super) mod controls;
 mod debrid;
+mod easynews;
 #[path = "home_layout.rs"]
 mod home_layout;
 mod labels;
@@ -34,6 +35,7 @@ mod menus;
 #[path = "meta_layout.rs"]
 mod meta_layout;
 mod metadata;
+mod network;
 mod older;
 mod outside;
 mod own_posters;
@@ -170,10 +172,19 @@ fn category_for(name: &str) -> Category {
         | "Layout"
         | "Home Layout"
         | "Continue Watching" => Category::Look,
-        "Integrations" | "Tracking" | metadata::TMDB | metadata::RATINGS | usenet::ALL | debrid::ROUTE => {
-            Category::Services
-        }
-        "About" | "Advanced" | "Gamepad" | "Licenses & attributions" | supporters::ROUTE => Category::System,
+        "Integrations"
+        | "Tracking"
+        | metadata::TMDB
+        | metadata::RATINGS
+        | usenet::ALL
+        | easynews::ROUTE
+        | debrid::ROUTE => Category::Services,
+        "About"
+        | "Advanced"
+        | "Gamepad"
+        | "Licenses & attributions"
+        | network::ROUTE
+        | supporters::ROUTE => Category::System,
         _ => Category::Watch,
     }
 }
@@ -517,6 +528,7 @@ pub(super) fn handles(page: &str) -> bool {
             | "Appearance"
             | "P2P streaming"
             | usenet::ALL
+            | easynews::ROUTE
             | usenet::SORTING
             | usenet::STATS
             | usenet::DIAGNOSTICS
@@ -541,6 +553,7 @@ pub(super) fn handles(page: &str) -> bool {
             | "Advanced"
             | "About"
             | "Licenses & attributions"
+            | network::ROUTE
             | supporters::ROUTE
     )
 }
@@ -598,10 +611,15 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
             });
         }
         "Tracking" => view.load_trackers(cx),
+        network::ROUTE => network::load(view, cx),
         supporters::ROUTE => supporters::load(view, cx),
         debrid::ROUTE => view.load_debrid(cx),
         servers::ALL | servers::ONE => view.load_servers(cx),
         page if usenet::is(page) => usenet::load(view, page, cx),
+        easynews::ROUTE => {
+            a.native_settings.text_error.clear();
+            cx.notify();
+        }
         metadata::TMDB => metadata::load(view, metadata::TMDB, cx),
         metadata::RATINGS => metadata::load(view, metadata::RATINGS, cx),
         "Poster customization" => own_posters::opened(a),
@@ -925,6 +943,7 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
         }
         "Layout" => menus::layout(p, a, cx),
         page if usenet::is(page) => usenet::screen(page, p, a, cx),
+        easynews::ROUTE => easynews::screen(p, a, cx),
         servers::ALL => servers::all(p, a, cx),
         servers::ONE => servers::one(p, a, cx),
         "Tracking" => trackers::screen(p, a, cx),
@@ -939,6 +958,7 @@ pub(super) fn render(page: &str, a: &Desktop, available_width: f32, cx: &Context
         metadata::TMDB => metadata::tmdb(p, a, cx),
         metadata::RATINGS => metadata::ratings(p, a, cx),
         "About" => menus::about(p, a, cx),
+        network::ROUTE => network::screen(p, a, cx),
         supporters::ROUTE => supporters::screen(p, a, cx),
         "Licenses & attributions" => attributions::screen(p, a, cx),
 

@@ -248,7 +248,7 @@ impl Player {
 
     /// `onPartyModalOpened`: the panel opens at the chat when something in it is new.
     pub(crate) fn toggle_party_panel(&mut self, cx: &mut Context<Self>) {
-        self.toggle_panel(Panel::Party);
+        self.toggle_panel(Panel::Party, cx);
         let open = self.panel == Some(Panel::Party);
         let Some(a) = self.desktop.as_mut() else { return };
         a.party.ask = None;

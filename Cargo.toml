@@ -15,6 +15,7 @@ members = [
     "crates/nuvio-secret-store",
     "crates/nuvio-player",
     "crates/nuvio-engines",
+    "crates/nuvio-iptv",
 ]
 
 [workspace.package]
@@ -38,6 +39,7 @@ nuvio-platform = { path = "crates/nuvio-platform" }
 nuvio-secret-store = { path = "crates/nuvio-secret-store" }
 nuvio-player = { path = "crates/nuvio-player" }
 nuvio-engines = { path = "crates/nuvio-engines" }
+nuvio-iptv = { path = "crates/nuvio-iptv" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -14,9 +14,9 @@ import zipfile
 REPO = "haaihond/NuvioDesktop-rs"
 DESKTOP = Path("apps/desktop-gpui")
 PLATFORMS = {
-    "windows": ("windows-installer.yml", "windows-x64-installer", "Nuvio-rs-{}-x64-Setup.exe"),
-    "linux": ("linux-native.yml", "linux-amd64-deb", "nuvio-rs_{}_amd64.deb"),
-    "macos": ("build-macos.yml", "macos-arm64-dmg", "Nuvio-rs-{}-arm64.dmg"),
+    "windows": ("windows-installer.yml", "windows-x64-installer", "Nuvio RD-{}-x64-Setup.exe"),
+    "linux": ("linux-native.yml", "linux-amd64-deb", "nuvio-rd_{}_amd64.deb"),
+    "macos": ("build-macos.yml", "macos-arm64-dmg", "Nuvio RD-{}-arm64.dmg"),
 }
 
 
@@ -68,7 +68,7 @@ def inspect_package(platform, file, version):
         else:
             def field(key):
                 return subprocess.check_output(["dpkg-deb", "-f", file, key], text=True).strip()
-            check(field("Package") == "nuvio-rs" and field("Version") == version
+            check(field("Package") == "nuvio-rd" and field("Version") == version
                   and field("Architecture") == "amd64" and "libmpv2" in field("Depends"),
                   "Unexpected Debian package metadata")
 

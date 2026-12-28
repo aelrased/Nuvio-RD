@@ -46,6 +46,9 @@ pub(super) const KEYS: &[&str] = &[
     service::DECODER,
     service::RTX_SUPER_RESOLUTION,
     service::RTX_HDR,
+    service::VIDEO_ENHANCEMENT,
+    service::MOTION_SMOOTHING,
+    service::VIDEO_PICTURE,
     service::AUDIO,
     service::AUDIO_SECONDARY,
     REMEMBER_DELAY,
@@ -180,6 +183,7 @@ pub(super) fn is(page: &str) -> bool {
         "Player"
             | "Player interface"
             | "Video"
+            | "Image quality"
             | "Audio"
             | "Subtitles"
             | "Up Next"
@@ -219,6 +223,7 @@ pub(super) fn screen(page: &str, p: Div, a: &Desktop, cx: &Context<Player>) -> D
         "Player" => p.child(outside::screen(&sheet)),
         "Player interface" => p.child(sheet.interface()),
         "Video" => p.children(sheet.video()),
+        "Image quality" => p.child(sheet.quality()),
         "Audio" => p.children(sheet.audio()),
         "Subtitles" => p.child(sheet.subtitles()).child(captions::rendering(&sheet)),
         "Up Next" => p.child(sheet.up_next()),
@@ -240,6 +245,7 @@ pub(super) fn root(a: &Desktop, cx: &Context<Player>) -> Div {
         ("Audio", "audio"),
         ("Subtitles", "subtitles"),
         ("Video", "video"),
+        ("Image quality", "image_quality"),
         ("P2P streaming", "p2p"),
     ];
     let row = |(route, key): (&'static str, &str)| {
@@ -434,6 +440,183 @@ impl Sheet<'_, '_> {
             sections.push(self.section("settings_playback_nvidia_rtx_video_section", rows));
         }
         sections
+    }
+
+    fn picture(&self) -> nuvio_core::picture::Picture {
+        self.values
+            .raw(service::VIDEO_PICTURE)
+            .and_then(|raw| serde_json::from_str::<nuvio_core::picture::Picture>(&raw).ok())
+            .unwrap_or_default()
+            .sanitized()
+    }
+
+    /// Playback → Image quality: Anime4K levels and modes, effects, colours and motion.
+    fn quality(&self) -> Div {
+        use nuvio_core::picture::{AnimeMode, Enhancement, Motion, Picture};
+        const ENHANCEMENTS: [(Enhancement, &str); 4] = [
+            (Enhancement::Off, "settings_playback_quality_off"),
+            (Enhancement::Movies, "settings_playback_quality_movies"),
+            (
+                Enhancement::AnimeFast,
+                "settings_playback_quality_anime_fast",
+            ),
+            (
+                Enhancement::AnimeQuality,
+                "settings_playback_quality_anime_quality",
+            ),
+        ];
+        const MOTIONS: [(Motion, &str); 3] = [
+            (Motion::Off, "settings_playback_motion_off"),
+            (Motion::Steady, "settings_playback_motion_steady"),
+            (Motion::Fluid, "settings_playback_motion_fluid"),
+        ];
+        const MODES: [(AnimeMode, &str); 7] = [
+            (AnimeMode::Auto, "settings_playback_mode_auto"),
+            (AnimeMode::A, "settings_playback_mode_a"),
+            (AnimeMode::B, "settings_playback_mode_b"),
+            (AnimeMode::C, "settings_playback_mode_c"),
+            (AnimeMode::Aa, "settings_playback_mode_aa"),
+            (AnimeMode::Bb, "settings_playback_mode_bb"),
+            (AnimeMode::Ca, "settings_playback_mode_ca"),
+        ];
+        fn described(key: &str) -> Option<String> {
+            Some(format!("{key}_desc"))
+        }
+        let current = self.picture();
+        let enhancement =
+            Enhancement::from_name(&self.values.text(service::VIDEO_ENHANCEMENT));
+        let enhancement = self.choose(
+            service::VIDEO_ENHANCEMENT,
+            "settings_playback_enhancement",
+            enhancement,
+            &ENHANCEMENTS,
+            described,
+            |value| value.name().to_string(),
+        );
+        let motion = Motion::from_name(&self.values.text(service::MOTION_SMOOTHING));
+        let motion = self.choose(
+            service::MOTION_SMOOTHING,
+            "settings_playback_motion",
+            motion,
+            &MOTIONS,
+            described,
+            |value| value.name().to_string(),
+        );
+
+        let mode_title = say(self.cx, "settings_playback_picture_mode");
+        let shown_mode = MODES
+            .iter()
+            .find(|(mode, _)| *mode == current.mode)
+            .map(|(_, key)| say(self.cx, key))
+            .unwrap_or("");
+        let mode = Row::open("picture-mode", mode_title, shown_mode, move |v, cx| {
+            v.ask_setting(
+                move |_: &Desktop, cx: &Context<Player>| {
+                    let picks: Vec<Pick> = MODES
+                        .iter()
+                        .map(|&(value, name)| {
+                            let label = say(cx, name);
+                            let about_key = format!("{name}_desc");
+                            let about = say(cx, &about_key);
+                            Pick::new(label, value == current.mode, move |v, cx| {
+                                let mut picture = current;
+                                picture.mode = value;
+                                let json =
+                                    serde_json::to_string(&picture.sanitized()).unwrap_or_default();
+                                v.save_settings(vec![(service::VIDEO_PICTURE, Some(json))], cx);
+                            })
+                            .about(about)
+                        })
+                        .collect();
+                    one_of(mode_title, picks)
+                },
+                cx,
+            );
+        });
+
+        let level_slider = |id: &'static str,
+                            title_key: &'static str,
+                            value: i64,
+                            edit: fn(&mut Picture, i64)|
+         -> Row {
+            let base = current;
+            let save = move |value: f32, v: &mut Player, cx: &mut Context<Player>| {
+                let mut picture = base;
+                edit(&mut picture, value.round() as i64);
+                let json = serde_json::to_string(&picture.sanitized()).unwrap_or_default();
+                v.save_settings(vec![(service::VIDEO_PICTURE, Some(json))], cx);
+            };
+            let about_key = format!("{title_key}_desc");
+            Row::slider(
+                id,
+                say(self.cx, title_key),
+                say(self.cx, &about_key),
+                Slider::new(value as f32, 0.0..=3.0, 1.0, |v, _| format!("{}", v.round() as i64), save),
+            )
+        };
+        let color_slider = |id: &'static str,
+                            title_key: &'static str,
+                            value: i64,
+                            edit: fn(&mut Picture, i64)|
+         -> Row {
+            let base = current;
+            let save = move |value: f32, v: &mut Player, cx: &mut Context<Player>| {
+                let mut picture = base;
+                edit(&mut picture, value.round() as i64);
+                let json = serde_json::to_string(&picture.sanitized()).unwrap_or_default();
+                v.save_settings(vec![(service::VIDEO_PICTURE, Some(json))], cx);
+            };
+            let about_key = format!("{title_key}_desc");
+            Row::slider(
+                id,
+                say(self.cx, title_key),
+                say(self.cx, &about_key),
+                Slider::new(value as f32, -50.0..=50.0, 1.0, |v, _| format!("{}", v.round() as i64), save),
+            )
+        };
+        let reset = Row::open(
+            "picture-reset",
+            say(self.cx, "settings_playback_reset_picture"),
+            say(self.cx, "settings_playback_reset_picture_desc"),
+            |v, cx| {
+                let json = serde_json::to_string(&Picture::default()).unwrap_or_default();
+                v.save_settings(vec![(service::VIDEO_PICTURE, Some(json))], cx);
+            },
+        )
+        .enabled(current != Picture::default());
+        self.section(
+            "settings_playback_section_enhancement",
+            vec![enhancement],
+        )
+        .child(self.section("settings_playback_section_picture", vec![mode]))
+        .child(self.section(
+            "settings_playback_section_effects",
+            vec![
+                level_slider("picture-denoise", "settings_playback_denoise", current.denoise, |p, v| p.denoise = v),
+                level_slider("picture-deblur", "settings_playback_deblur", current.deblur, |p, v| p.deblur = v),
+                level_slider("picture-thin", "settings_playback_thin", current.thin, |p, v| p.thin = v),
+                level_slider("picture-darken", "settings_playback_darken", current.darken, |p, v| p.darken = v),
+                level_slider("picture-deband", "settings_playback_deband", current.deband, |p, v| p.deband = v),
+                reset,
+            ],
+        ))
+        .child(self.section(
+            "settings_playback_section_colors",
+            vec![
+                color_slider("picture-brightness", "settings_playback_brightness", current.brightness, |p, v| p.brightness = v),
+                color_slider("picture-contrast", "settings_playback_contrast", current.contrast, |p, v| p.contrast = v),
+                color_slider("picture-saturation", "settings_playback_saturation", current.saturation, |p, v| p.saturation = v),
+                color_slider("picture-gamma", "settings_playback_gamma", current.gamma, |p, v| p.gamma = v),
+                color_slider("picture-hue", "settings_playback_hue", current.hue, |p, v| p.hue = v),
+            ],
+        ))
+        .child(self.section(
+            "settings_playback_section_motion",
+            vec![
+                motion,
+                Row::note("motion-note", say(self.cx, "settings_playback_motion_note")),
+            ],
+        ))
     }
 
     fn audio(&self) -> [Div; 2] {

@@ -4,6 +4,7 @@ pub mod age_ratings;
 pub mod collection_source;
 pub mod images;
 pub mod metadata;
+pub mod search_titles;
 pub mod service;
 pub mod settings;
 

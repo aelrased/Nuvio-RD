@@ -44,6 +44,7 @@ mod home_scroll_router;
 mod jelly;
 mod library;
 mod library_lists;
+mod live_tv;
 pub(crate) mod lines;
 use lines::Lines;
 mod exact;
@@ -173,6 +174,7 @@ fn rt() -> &'static tokio::runtime::Runtime {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Home,
+    LiveTv,
     Search,
     Library,
     Addons,
@@ -182,6 +184,7 @@ impl Section {
     fn label(self) -> &'static str {
         match self {
             Self::Home => "Home",
+            Self::LiveTv => "Live TV",
             Self::Search => "Search",
             Self::Library => "Library",
             Self::Addons => "Addons",
@@ -191,6 +194,7 @@ impl Section {
     fn caption(self, cx: &gpui::App) -> &'static str {
         let key = match self {
             Self::Home => "compose_nav_home",
+            Self::LiveTv => "compose_nav_live_tv",
             Self::Search => "compose_nav_search",
             Self::Library => "compose_nav_library",
             Self::Settings => "compose_nav_settings",
@@ -222,6 +226,14 @@ enum Page {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
+    LiveTvSearch,
+    LiveTvCategorySearch,
+    PortalName,
+    PortalServer,
+    PortalUsername,
+    PortalPassword,
+    PlaylistName,
+    PlaylistSource,
     ServerAddress,
     ServerUsername,
     ServerPassword,
@@ -256,6 +268,14 @@ const FORM: usize = 38;
 struct Fields {
     auth_edit_epoch: auth_interaction::EditEpoch,
     pending_focus: std::rc::Rc<std::cell::Cell<bool>>,
+    live_tv_search: String,
+    live_tv_category_search: String,
+    portal_name: String,
+    portal_server: String,
+    portal_username: String,
+    portal_password: String,
+    playlist_name: String,
+    playlist_source: String,
     server_address: String,
     server_username: String,
     server_password: String,
@@ -299,6 +319,14 @@ impl Fields {
     fn get(&self, f: Field) -> &str {
         match f {
             Field::SettingText | Field::SettingSecret | Field::SettingArea => &self.setting_value,
+            Field::LiveTvSearch => &self.live_tv_search,
+            Field::LiveTvCategorySearch => &self.live_tv_category_search,
+            Field::PortalName => &self.portal_name,
+            Field::PortalServer => &self.portal_server,
+            Field::PortalUsername => &self.portal_username,
+            Field::PortalPassword => &self.portal_password,
+            Field::PlaylistName => &self.playlist_name,
+            Field::PlaylistSource => &self.playlist_source,
             Field::ServerAddress => &self.server_address,
             Field::ServerUsername => &self.server_username,
             Field::ServerPassword => &self.server_password,
@@ -326,6 +354,14 @@ impl Fields {
     fn get_mut(&mut self, f: Field) -> &mut String {
         match f {
             Field::SettingText | Field::SettingSecret | Field::SettingArea => &mut self.setting_value,
+            Field::LiveTvSearch => &mut self.live_tv_search,
+            Field::LiveTvCategorySearch => &mut self.live_tv_category_search,
+            Field::PortalName => &mut self.portal_name,
+            Field::PortalServer => &mut self.portal_server,
+            Field::PortalUsername => &mut self.portal_username,
+            Field::PortalPassword => &mut self.portal_password,
+            Field::PlaylistName => &mut self.playlist_name,
+            Field::PlaylistSource => &mut self.playlist_source,
             Field::ServerAddress => &mut self.server_address,
             Field::ServerUsername => &mut self.server_username,
             Field::ServerPassword => &mut self.server_password,
@@ -395,6 +431,7 @@ pub struct Desktop {
     profile_hover: Option<i32>,
     download_queue: library::DownloadQueue,
     native_settings: settings::Screen,
+    pub(crate) live_tv: live_tv::State,
     party: party::Ui,
     playback_navigation: playback_navigation::Navigation,
     preview: poster_preview::Preview,
@@ -490,6 +527,31 @@ impl Drop for Desktop {
     }
 }
 impl Desktop {
+    /// Applies the open profile's playback preferences to a player configuration (Live TV).
+    pub(crate) fn configure_playback(&self, cfg: &mut nuvio_core::PlayerInitConfig) {
+        let Some(data) = &self.data else { return };
+        if let Ok(prefs) = data.native_playback_settings() {
+            prefs.configure(cfg);
+        }
+    }
+
+    /// Stores the player's picture options in the open profile, when one is loaded.
+    pub(crate) fn save_picture_preferences(&self, settings: nuvio_player::visuals::PictureSettings) {
+        let Some(data) = &self.data else { return };
+        let picture = serde_json::to_string(&settings.picture).unwrap_or_default();
+        let _ = data.write_settings(&[
+            (
+                crate::services::settings::VIDEO_ENHANCEMENT,
+                Some(settings.enhancement.name().to_string()),
+            ),
+            (
+                crate::services::settings::MOTION_SMOOTHING,
+                Some(settings.motion.name().to_string()),
+            ),
+            (crate::services::settings::VIDEO_PICTURE, Some(picture)),
+        ]);
+    }
+
     pub(crate) fn brand_theme(&self) -> nuvio_core::AppTheme {
         self.data.as_ref().map(|d| d.theme.selected).unwrap_or_default()
     }
@@ -580,6 +642,7 @@ impl Desktop {
             notice: None,
             toasts: Default::default(),
             fields: Default::default(),
+            live_tv: Default::default(),
             signup: false,
             auth_ui: Default::default(),
             selected_profile: None,
@@ -995,6 +1058,15 @@ impl Player {
             return;
         }
         let a = self.app();
+        if key == "escape" && a.live_tv.preview_expanded {
+            a.live_tv.preview_expanded = false;
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if key == "escape" && a.preview.dismiss() {
             cx.stop_propagation();
             cx.notify();
@@ -1137,6 +1209,14 @@ impl Player {
                     // These are written over the player, which has keys of its own.
                     Field::PlaybackPartyMessage | Field::SegmentStart | Field::SegmentEnd => {}
                     Field::SettingsSearch => {} // The results follow what is typed.
+                    Field::LiveTvSearch
+                    | Field::LiveTvCategorySearch
+                    | Field::PortalName
+                    | Field::PortalServer
+                    | Field::PortalUsername
+                    | Field::PortalPassword
+                    | Field::PlaylistName
+                    | Field::PlaylistSource => {}
                     Field::HomeDisplayName => self.save_home_display_name(cx),
                     Field::Addon => self.install(cx),
                     Field::PluginRepository => self.add_plugin_repository(cx),

@@ -4,6 +4,7 @@
 //! The engine is the Go `NuvioMedia/nuvio-usenet-engine`, run as a child process on the desktop.
 //! Configuration is strictly generic: no indexer or provider presets of any kind.
 
+pub mod easynews;
 pub mod engine_host;
 pub mod engine_urls;
 pub mod error;

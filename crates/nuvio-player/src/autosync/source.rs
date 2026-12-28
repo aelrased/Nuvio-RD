@@ -61,6 +61,7 @@ impl<'a> Input<'a> {
             .default_headers(map)
             // The stream's own `Referer`, not the redirecting URL (TST-38).
             .referer(false)
+            .dns_resolver(nuvio_net::doh::resolver())
             // `containerIndexHttpClient`: `followRedirects(true)`; OkHttp follows up to 20 hops.
             .redirect(reqwest::redirect::Policy::limited(20))
             .no_gzip()

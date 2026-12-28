@@ -153,6 +153,7 @@ fn make_client() -> reqwest::Client {
         // `httpGetText` runs on the desktop OkHttp client, which names the app (PR #1517).
         .user_agent(nuvio_core::app_user_agent::app_user_agent())
         .referer(false)
+        .dns_resolver(nuvio_net::doh::resolver())
         .connect_timeout(std::time::Duration::from_secs(60))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())

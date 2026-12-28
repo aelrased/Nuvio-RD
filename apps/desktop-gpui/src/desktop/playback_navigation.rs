@@ -173,10 +173,17 @@ impl Player {
                 prefs.configure(&mut cfg);
                 let resize_mode = prefs.resize_mode;
                 let interface = prefs.interface;
+                let picture = nuvio_player::visuals::PictureSettings {
+                    enhancement: prefs.video_enhancement,
+                    motion: prefs.motion_smoothing,
+                    picture: prefs.picture,
+                }
+                .sanitized();
                 let subtitles = playing.play_subtitles(&cfg, None);
                 let tracks = crate::player::TrackPreferences::from_profile(prefs).with_subtitles(subtitles);
                 v.open_config_with_tracks(cfg, title, tracks, resize_mode, cx);
                 v.interface = interface;
+                v.picture = picture;
                 v.app().playback_navigation.preferences = navigation;
             },
         );

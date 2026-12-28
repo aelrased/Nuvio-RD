@@ -253,7 +253,7 @@ fn new_id(prefix: &str) -> String {
 
 pub(crate) fn installation_client_id(api: &ApiState) -> String {
     nuvio_sync::installation_id(api.database())
-        .unwrap_or_else(|_| format!("nuvio-rs-{}", uuid::Uuid::new_v4()))
+        .unwrap_or_else(|_| format!("nuvio-rd-{}", uuid::Uuid::new_v4()))
 }
 
 /// SyncClientIdentity.currentClientId() (the installation id shared with sync).

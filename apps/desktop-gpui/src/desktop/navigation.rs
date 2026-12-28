@@ -19,6 +19,7 @@ impl Desktop {
         if !matches!(&page, Page::LibraryExtras(library::Screen::Editor(_))) {
             self.collection_draft = None;
         }
+        self.live_tv.stop_preview();
 
         if matches!(self.page, Page::Party) {
             self.party.leave_page();
@@ -121,6 +122,7 @@ impl Player {
         // A tab keeps what it showed; only what changed since then is read again.
         match s {
             Section::Home => self.show_home(cx),
+            Section::LiveTv => super::live_tv::opened(self, cx),
             Section::Search => {
                 a.discovery.open();
                 self.resume_search(cx)

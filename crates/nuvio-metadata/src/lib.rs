@@ -6,5 +6,6 @@
 
 pub mod episode_ratings;
 pub mod parental_guide;
+pub mod title_search;
 pub mod tmdb;
 pub mod trailer;

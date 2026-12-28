@@ -2,7 +2,12 @@
 //! `StreamsRepository.kt`): every source is asked at once and each one's results are published as
 //! it answers. A search in progress is joined, and a finished one with results is reused for
 //! 15 minutes. Results stay in memory only, because addon links may expire.
-use super::{Data, Result, err, plugins, usenet::StreamTarget};
+use super::{
+    Data, Result, err,
+    iptv::{self as iptv_service, XTREAM_ADDON_ID, XTREAM_ADDON_NAME, XtreamTarget},
+    plugins,
+    usenet::StreamTarget,
+};
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use nuvio_core::{
     addons::{AddonManifest, ManagedAddon},
@@ -15,6 +20,7 @@ use nuvio_engines::{
     debrid::{availability, presentation, settings::DebridSettings},
     servers::models::ServerItemRef,
     usenet::{
+        easynews as easynews_engine,
         order::source_order,
         streams::{BUILT_IN_USENET_GROUP_ID, BUILT_IN_USENET_GROUP_NAME},
     },
@@ -269,12 +275,19 @@ struct Answer {
     failed: bool,
 }
 
+struct EasynewsTarget {
+    settings: easynews_engine::Settings,
+    query: easynews_engine::Query,
+}
+
 struct Search {
     data: Data,
     meta: Arc<MetaDetails>,
     video: String,
     addons: Vec<AddonTarget>,
     usenet: Option<StreamTarget>,
+    easynews: Option<EasynewsTarget>,
+    xtream: Option<XtreamTarget>,
     plugins: Vec<plugins::Group>,
     /// Media servers that may have the title.
     servers: Vec<ServerSource>,
@@ -308,6 +321,14 @@ impl Search {
                 self.usenet
                     .iter()
                     .map(|_| Group::loading(BUILT_IN_USENET_GROUP_ID, BUILT_IN_USENET_GROUP_NAME)),
+            )
+            .chain(self.easynews.iter().map(|_| {
+                Group::loading(easynews_engine::ADDON_ID, easynews_engine::ADDON_NAME)
+            }))
+            .chain(
+                self.xtream
+                    .iter()
+                    .map(|_| Group::loading(XTREAM_ADDON_ID, XTREAM_ADDON_NAME)),
             )
             .collect();
         order_addon_streams(groups, &self.installed_order, &self.preferred())
@@ -499,6 +520,41 @@ impl Search {
                 .boxed(),
             );
         }
+        if let Some(target) = &self.easynews {
+            sources.push(
+                async move {
+                    let answer = |streams, failed| Answer {
+                        id: easynews_engine::ADDON_ID.into(),
+                        streams,
+                        loading: false,
+                        failed,
+                    };
+                    match easynews_engine::search(&target.settings, &target.query).await {
+                        Ok(hits) => {
+                            let streams = hits.iter().map(easynews_engine::stream_of).collect();
+                            search.apply(publisher, answer(streams, false));
+                        }
+                        Err(_) => search.apply(publisher, answer(Vec::new(), true)),
+                    }
+                }
+                .boxed(),
+            );
+        }
+        if let Some(target) = &self.xtream {
+            sources.push(
+                async move {
+                    let answer = |streams, failed| Answer {
+                        id: XTREAM_ADDON_ID.into(),
+                        streams,
+                        loading: false,
+                        failed,
+                    };
+                    let (rows, failed) = iptv_service::search_xtream_vod(&search.data, target).await;
+                    search.apply(publisher, answer(rows, failed));
+                }
+                .boxed(),
+            );
+        }
         while sources.next().await.is_some() {}
         finish(publisher);
     }
@@ -616,7 +672,42 @@ impl Data {
             &meta.kind,
             video,
         );
+        let episode = meta.videos.iter().find(|episode| episode.id == video);
+        let numbers = episode.map_or((None, None), |episode| (episode.season, episode.episode));
         let usenet = self.usenet_stream_target(meta, video);
+        let easynews = match self.easynews_query(meta, numbers).await {
+            Some(query) => Some(EasynewsTarget {
+                settings: self.easynews_settings(),
+                query,
+            }),
+            None => None,
+        };
+        let portals = self.iptv_portals();
+        let xtream = if !portals.is_empty()
+            && (meta.kind.eq_ignore_ascii_case("movie") || numbers.0.is_some())
+        {
+            let year = meta.release_info.as_deref().and_then(|info| {
+                let digits: String = info
+                    .chars()
+                    .skip_while(|c| !c.is_ascii_digit())
+                    .take(4)
+                    .collect();
+                (digits.len() == 4).then(|| digits.parse::<i32>().ok()).flatten()
+            });
+            Some(XtreamTarget {
+                portals,
+                kind: meta.kind.clone(),
+                aliases: iptv_service::search_aliases(self, meta).await,
+                year,
+                season: numbers.0,
+                episode: numbers.1,
+            })
+        } else {
+            None
+        };
+        if force {
+            iptv_service::clear_xtream_cache();
+        }
         // Their code is read from the database; keep that off the async workers.
         let plugins = {
             let (data, kind) = (self.clone(), meta.kind.clone());
@@ -639,8 +730,6 @@ impl Data {
         if let Some(rules) = &badges {
             rules.prepare();
         }
-        let episode = meta.videos.iter().find(|episode| episode.id == video);
-        let numbers = episode.map_or((None, None), |episode| (episode.season, episode.episode));
         let servers = {
             let (data, kind, video) = (self.clone(), meta.kind.clone(), video.to_owned());
             let find = move || {
@@ -653,6 +742,15 @@ impl Data {
         let mut setup: Vec<String> = addons.iter().map(|addon| addon.id.clone()).collect();
         setup.extend(servers.iter().map(|server| server.id.clone()));
         setup.extend(usenet.as_ref().map(StreamTarget::configuration_key));
+        setup.extend(
+            easynews
+                .as_ref()
+                .map(|target| format!("easynews:{}:{}", target.settings.username, target.settings.min_size_mb)),
+        );
+        if let Some(target) = &xtream {
+            let ids: Vec<&str> = target.portals.iter().map(|portal| portal.id.as_str()).collect();
+            setup.push(format!("xtream:{}", ids.join(",")));
+        }
         setup.extend(plugins.iter().map(|group| {
             let scrapers: Vec<_> = group.scrapers.iter().map(|scraper| scraper.id.as_str()).collect();
             format!("{}:{}", group.id, scrapers.join(","))
@@ -676,6 +774,8 @@ impl Data {
             video: video.to_owned(),
             addons,
             usenet,
+            easynews,
+            xtream,
             plugins,
             servers,
             numbers,

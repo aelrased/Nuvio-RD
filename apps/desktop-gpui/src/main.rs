@@ -39,7 +39,7 @@ use gpui::{
 use player::{Command, Output};
 use std::time::{Duration, Instant};
 
-const TITLE: &str = "Nuvio-rs";
+const TITLE: &str = "Nuvio RD";
 /// What a Linux desktop knows the window by, and the name of its entry in the menu.
 const APP_ID: &str = "io.github.haaihond.NuvioRs";
 /// How long the player's controls stay after the last sign of the pointer.
@@ -51,7 +51,7 @@ fn main() -> std::process::ExitCode {
             #[cfg(all(target_os = "windows", not(debug_assertions), not(test)))]
             cli_console::prepare(cli_console::STD_OUTPUT_HANDLE);
             println!(
-                "nuvio-rs [FILE | HTTP(S) URL]\nnuvio-rs --open-uri <NUVIO LINK>\nO open   Space pause   ←/→ seek   ↑/↓ volume   M mute   A audio   S subtitles   I info   P picture-in-picture   F11 fullscreen   Esc back"
+                "nuvio-rd [FILE | HTTP(S) URL]\nnuvio-rd --open-uri <NUVIO RD LINK>\nO open   Space pause   ←/→ seek   ↑/↓ volume   M mute   A audio   S subtitles   I info   P picture-in-picture   F11 fullscreen   Esc back"
             );
             return std::process::ExitCode::SUCCESS;
         }
@@ -70,10 +70,13 @@ fn main() -> std::process::ExitCode {
             .iter()
             .all(|name| std::env::var_os(name).is_none_or(|v| v.is_empty()))
         {
-            eprintln!("Nuvio needs an X11 or Wayland display.");
+            eprintln!("Nuvio RD needs an X11 or Wayland display.");
             return std::process::ExitCode::FAILURE;
         }
     }
+
+    // Before anything opens a store or a log: bring a previous `Nuvio-rs` installation over.
+    services::migrate_previous_app_dirs();
 
     let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
     if let launch::Launch::App(link) = &launch
@@ -224,7 +227,7 @@ fn finish_main_opening(
         Ok(window) => Some(window),
         Err(error) => {
             status.fail();
-            eprintln!("Could not open Nuvio: {error}");
+            eprintln!("Could not open Nuvio RD: {error}");
             cx.update(|cx| cx.quit());
             None
         }
@@ -316,6 +319,7 @@ enum Panel {
     Audio,
     Subtitles,
     Speed,
+    Picture,
     Info,
     Chapters,
     Party,
@@ -409,6 +413,10 @@ struct Player {
     resize_mode: nuvio_core::ResizeMode,
     hold_speed: hold_speed::HoldSpeed,
     interface: services::settings::PlaybackInterface,
+    /// Image enhancement, motion and picture fine-tuning of this playback.
+    picture: nuvio_player::visuals::PictureSettings,
+    /// Whether the untouched picture is shown (compare).
+    picture_compare: bool,
 }
 
 impl Player {
@@ -549,6 +557,8 @@ impl Player {
             resize_mode: nuvio_core::ResizeMode::Fit,
             hold_speed: Default::default(),
             interface: Default::default(),
+            picture: Default::default(),
+            picture_compare: false,
         }
     }
 
@@ -696,6 +706,42 @@ impl Player {
         self.open_config_internal(cfg, title, None, cx)
     }
 
+    /// Opens a Live TV channel or an Xtream item in the player, with the profile's playback
+    /// preferences and the stream's own request headers.
+    pub(crate) fn open_live_channel(
+        &mut self,
+        title: String,
+        url: String,
+        mut headers: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        // Xtream and most M3U stream servers reject the player's default User-Agent with HTTP
+        // 403; keep an explicit playlist User-Agent when one was given.
+        if !headers
+            .iter()
+            .any(|(key, _)| key.trim().eq_ignore_ascii_case("user-agent"))
+        {
+            headers.push((
+                "User-Agent".to_string(),
+                crate::services::iptv::IPTV_USER_AGENT.to_string(),
+            ));
+        }
+        let mut cfg = nuvio_core::PlayerInitConfig {
+            source_url: url,
+            header_lines: nuvio_core::PlayerInitConfig::header_lines_from_pairs(
+                headers
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str())),
+            ),
+            play_when_ready: true,
+            ..Default::default()
+        };
+        if let Some(desktop) = self.desktop.as_ref() {
+            desktop.configure_playback(&mut cfg);
+        }
+        self.open_config(cfg, title, cx);
+    }
+
     fn open_config_with_tracks(
         &mut self,
         cfg: nuvio_core::PlayerInitConfig,
@@ -722,7 +768,17 @@ impl Player {
         self.end_home_preview(cx);
         // The next video goes on in the floating window.
         self.end_playback(cx);
+        if let Some(desktop) = self.desktop.as_mut() {
+            desktop.live_tv.stop_preview();
+        }
         self.title = title;
+        self.picture = nuvio_player::visuals::PictureSettings {
+            enhancement: cfg.video_enhancement,
+            motion: cfg.motion_smoothing,
+            picture: cfg.picture,
+        }
+        .sanitized();
+        self.picture_compare = false;
         let sync_media = desktop::caption_sync::eligible(&cfg);
         let surface = video_surface::VideoSurface::open(self.surface_host).map(std::sync::Arc::new);
         match player::open_config_with_tracks(cfg, tracks, surface.clone()) {
@@ -841,14 +897,54 @@ impl Player {
         }
     }
 
-    fn toggle_panel(&mut self, panel: Panel) {
+    fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.cancel_hold_speed();
         self.clear_playback_panel();
         self.panel = (self.panel != Some(panel)).then_some(panel);
         if self.panel == Some(Panel::Subtitles) {
             self.caption_fonts = hud::caption_style::CaptionFonts::read();
         }
+        if self.panel != Some(Panel::Picture) {
+            self.set_picture_compare(false, cx);
+        }
         self.subtitles_opened = hud::Opened::of(&self.subtitle_panel());
+    }
+
+    /// Applies picture options to the running player and stores them for this profile.
+    fn apply_picture(&mut self, settings: nuvio_player::visuals::PictureSettings, cx: &mut Context<Self>) {
+        let settings = settings.sanitized();
+        if self.picture == settings {
+            return;
+        }
+        self.picture = settings;
+        if let Some(commands) = &self.commands {
+            let _ = commands.try_send(Command::Picture(settings));
+        }
+        if let Some(a) = self.desktop.as_ref() {
+            a.save_picture_preferences(settings);
+        }
+        cx.notify();
+    }
+
+    fn adjust_picture(
+        &mut self,
+        edit: impl FnOnce(&mut nuvio_core::picture::Picture),
+        cx: &mut Context<Self>,
+    ) {
+        let mut settings = self.picture;
+        edit(&mut settings.picture);
+        self.apply_picture(settings, cx);
+    }
+
+    fn set_picture_compare(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.picture_compare == on {
+            return;
+        }
+        self.picture_compare = on;
+        if let Some(commands) = &self.commands {
+            let _ = commands.try_send(Command::PictureCompare(on));
+        }
+        cx.notify();
     }
 
     fn embedded_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -948,7 +1044,7 @@ impl Player {
         let title = locale::tr(
             cx,
             "compose_player_pip_window_title",
-            "Nuvio • Picture-in-Picture",
+            "Nuvio RD • Picture-in-Picture",
         );
         let opening = cx.open_window(
             WindowOptions {

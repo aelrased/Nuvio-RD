@@ -221,7 +221,13 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let width = f32::from(window.viewport_size().width);
     let height = f32::from(crate::title_bar::room(window).height);
     let sidebar = super::shell::uses_sidebar(state, width);
-    let rail = if sidebar { super::shell::reserved(state) } else { 0. };
+    let live_expanded = matches!(state.page, Page::Section(Section::LiveTv))
+        && state.live_tv.preview_expanded;
+    let rail = if sidebar && !live_expanded {
+        super::shell::reserved(state)
+    } else {
+        0.
+    };
     let narrow = width < 700.;
     let addon_page = matches!(state.page, Page::Section(Section::Addons));
     let inline_addons = addon_page && state.data.is_some() && addons_inline(width, rail);
@@ -233,7 +239,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         .data
         .as_ref()
         .and_then(|_| super::shell::main_tab(&state.page))
-        .filter(|_| !full_calendar && !own_page && !standalone_addons);
+        .filter(|_| !full_calendar && !own_page && !standalone_addons && !live_expanded);
     let side = main.is_some() && sidebar;
     use super::profile_switcher::Place;
     let place = main.map(|_| if side { Place::Sidebar } else { Place::TopBar });
@@ -373,6 +379,10 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
                     }
                     p
                 }
+                Section::LiveTv => {
+                    let content_width = (width - rail).max(1.);
+                    super::live_tv::page(a, content_width, height, window, cx)
+                }
                 Section::Search => super::catalog::search_view(a, width - rail, window, cx),
                 Section::Library => super::library::saved::render(a, width - rail, height, window, cx),
                 Section::Addons => {
@@ -447,7 +457,13 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
             && !own_header
             && !matches!(
                 a.page,
-                Page::Section(Section::Home | Section::Search | Section::Library | Section::Addons)
+                Page::Section(
+                    Section::Home
+                        | Section::LiveTv
+                        | Section::Search
+                        | Section::Library
+                        | Section::Addons
+                )
                     | Page::Catalog(_)
                     | Page::Details(_)
                     | Page::Opening(_)
@@ -483,7 +499,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         && !person_page
         && !matches!(
             a.page,
-            Page::Catalog(_) | Page::Section(Section::Search | Section::Library)
+            Page::Catalog(_) | Page::Section(Section::Search | Section::Library | Section::LiveTv)
         );
     let position = match &a.page {
         Page::Section(Section::Home) => &a.home.scroll,

@@ -4,7 +4,228 @@ use super::*;
 use super::ink::Ink;
 use crate::locale_format::Arg;
 
+/// A `−`/`+` round button of a picture stepper row.
+fn step_button(
+    side: &'static str,
+    index: usize,
+    glyph: &'static str,
+    cx: &Context<Player>,
+    run: impl Fn(&mut Player, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    let ink = Ink::of(cx);
+    let (strong, focus) = (ink.strong, ink.focus);
+    div()
+        .id(gpui::ElementId::Name(format!("picture-{side}-{index}").into()))
+        .role(Role::Button)
+        .aria_label(glyph.to_owned())
+        .flex_none()
+        .size(px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(rgba(0xffffff14))
+        .cursor_pointer()
+        .focus_visible(move |s| s.border_2().border_color(rgb(focus)))
+        .hover(move |s| s.bg(rgb(strong)))
+        .on_click(cx.listener(move |v, _, _, cx| {
+            cx.stop_propagation();
+            run(v, cx);
+            v.interact(cx);
+        }))
+        .child(rails::label(glyph))
+}
+
+fn stepper_row(
+    index: usize,
+    name: &'static str,
+    value: i64,
+    cx: &Context<Player>,
+    change: impl Fn(&mut Player, i64, &mut Context<Player>) + 'static,
+) -> Stateful<Div> {
+    let ink = Ink::of(cx);
+    let change = std::rc::Rc::new(change);
+    let decrease = {
+        let change = change.clone();
+        step_button("minus", index, "−", cx, move |v, cx| change(v, -1, cx))
+    };
+    let increase = step_button("plus", index, "+", cx, move |v, cx| change(v, 1, cx));
+    div()
+        .id(("picture-step", index))
+        .w_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .min_h(px(ink.size(42., 50.)))
+        .px(px(ink.size(12., 16.)))
+        .py(px(ink.size(8., 11.)))
+        .child(rails::label(name))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(decrease)
+                .child(
+                    div()
+                        .min_w(px(28.))
+                        .text_center()
+                        .text_size(px(15.))
+                        .text_color(rgba(0xffffffeb))
+                        .child(value.to_string()),
+                )
+                .child(increase),
+        )
+}
+
 impl Player {
+    /// The Picture quality panel: Anime4K level and motion, effects, colours and compare.
+    pub(super) fn picture_rows(&self, list: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        use nuvio_core::picture::{Enhancement, Motion, Picture};
+        type Field = (fn(&Picture) -> i64, fn(&mut Picture, i64));
+        let ink = Ink::of(cx);
+        let settings = self.picture;
+        let text = |key, fallback: &'static str| crate::locale::tr(cx, key, fallback);
+        let mut rows: Vec<Stateful<Div>> = Vec::new();
+        let mut index = 0usize;
+        let heading = |title: &'static str| {
+            div()
+                .id(gpui::ElementId::Name(format!("picture-heading-{title}").into()))
+                .px(px(12.))
+                .pt(px(10.))
+                .pb(px(2.))
+                .text_size(px(12.))
+                .line_height(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgba(0xffffffa3))
+                .child(title)
+        };
+        rows.push(heading(text("compose_player_picture_enhancement", "ENHANCEMENT")));
+        let levels = [
+            (
+                Enhancement::Off,
+                text("compose_player_picture_off", "Off"),
+            ),
+            (
+                Enhancement::Movies,
+                text("compose_player_picture_movies", "Movies"),
+            ),
+            (
+                Enhancement::AnimeFast,
+                text("compose_player_picture_anime_fast", "Anime4K fast"),
+            ),
+            (
+                Enhancement::AnimeQuality,
+                text("compose_player_picture_anime_quality", "Anime4K quality"),
+            ),
+        ];
+        for (value, name) in levels {
+            let selected = settings.enhancement == value;
+            rows.push(
+                rails::audio_row(
+                    rails::track_row("tracks", index, name, selected, cx, move |v, cx| {
+                        let mut next = v.picture;
+                        next.enhancement = value;
+                        v.apply_picture(next, cx);
+                    }),
+                    &ink,
+                )
+                .child(rails::label(name))
+                .child(rails::check(selected, cx)),
+            );
+            index += 1;
+        }
+        rows.push(heading(text("compose_player_picture_motion", "MOTION")));
+        let motions = [
+            (
+                Motion::Off,
+                text("compose_player_picture_off", "Off"),
+            ),
+            (
+                Motion::Steady,
+                text("compose_player_picture_motion_steady", "Steady"),
+            ),
+            (
+                Motion::Fluid,
+                text("compose_player_picture_motion_fluid", "Fluid"),
+            ),
+        ];
+        for (value, name) in motions {
+            let selected = settings.motion == value;
+            rows.push(
+                rails::audio_row(
+                    rails::track_row("tracks", index, name, selected, cx, move |v, cx| {
+                        let mut next = v.picture;
+                        next.motion = value;
+                        v.apply_picture(next, cx);
+                    }),
+                    &ink,
+                )
+                .child(rails::label(name))
+                .child(rails::check(selected, cx)),
+            );
+            index += 1;
+        }
+        rows.push(heading(text("compose_player_picture_effects", "EFFECTS")));
+        let effects: [(&'static str, &'static str, i64, Field); 5] = [
+            ("compose_player_picture_denoise", "Denoise", settings.picture.denoise, (|p| p.denoise, |p, v| p.denoise = v)),
+            ("compose_player_picture_deblur", "Deblur", settings.picture.deblur, (|p| p.deblur, |p, v| p.deblur = v)),
+            ("compose_player_picture_thin", "Line thinning", settings.picture.thin, (|p| p.thin, |p, v| p.thin = v)),
+            ("compose_player_picture_darken", "Darken lines", settings.picture.darken, (|p| p.darken, |p, v| p.darken = v)),
+            ("compose_player_picture_deband", "Debanding", settings.picture.deband, (|p| p.deband, |p, v| p.deband = v)),
+        ];
+        for (key, fallback, value, (get, set)) in effects {
+            let name = text(key, fallback);
+            rows.push(stepper_row(index, name, value, cx, move |v, delta, cx| {
+                v.adjust_picture(|p| set(p, (get(p) + delta).clamp(0, 3)), cx);
+            }));
+            index += 1;
+        }
+        rows.push(heading(text("compose_player_picture_colour", "COLOUR")));
+        let colours: [(&'static str, &'static str, i64, Field); 5] = [
+            ("compose_player_picture_brightness", "Brightness", settings.picture.brightness, (|p| p.brightness, |p, v| p.brightness = v)),
+            ("compose_player_picture_contrast", "Contrast", settings.picture.contrast, (|p| p.contrast, |p, v| p.contrast = v)),
+            ("compose_player_picture_saturation", "Saturation", settings.picture.saturation, (|p| p.saturation, |p, v| p.saturation = v)),
+            ("compose_player_picture_gamma", "Gamma", settings.picture.gamma, (|p| p.gamma, |p, v| p.gamma = v)),
+            ("compose_player_picture_hue", "Hue", settings.picture.hue, (|p| p.hue, |p, v| p.hue = v)),
+        ];
+        for (key, fallback, value, (get, set)) in colours {
+            let name = text(key, fallback);
+            rows.push(stepper_row(index, name, value, cx, move |v, delta, cx| {
+                v.adjust_picture(|p| set(p, (get(p) + delta * 5).clamp(-50, 50)), cx);
+            }));
+            index += 1;
+        }
+        let compare = self.picture_compare;
+        let compare_name = text("compose_player_picture_compare", "Compare with original");
+        rows.push(
+            rails::audio_row(
+                rails::track_row("tracks", index, compare_name, compare, cx, move |v, cx| {
+                    let on = !v.picture_compare;
+                    v.set_picture_compare(on, cx);
+                }),
+                &ink,
+            )
+            .child(rails::label(compare_name))
+            .child(rails::check(compare, cx)),
+        );
+        index += 1;
+        let reset_name = text("compose_player_picture_reset", "Reset picture");
+        rows.push(
+            rails::audio_row(
+                rails::track_row("tracks", index, reset_name, false, cx, move |v, cx| {
+                    v.set_picture_compare(false, cx);
+                    v.apply_picture(nuvio_player::visuals::PictureSettings::default(), cx);
+                }),
+                &ink,
+            )
+            .child(rails::label(reset_name)),
+        );
+        list.children(rows)
+    }
+
     /// Aligning a subtitle file of this computer to the video's own subtitles.
     pub(super) fn local_sync_button(&self, cx: &Context<Self>) -> Option<Div> {
         self.local_sync.media.as_ref()?;

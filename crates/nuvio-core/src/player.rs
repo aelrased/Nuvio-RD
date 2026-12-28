@@ -266,6 +266,12 @@ pub struct PlayerInitConfig {
     pub decoder_priority: DecoderPriority,
     pub nvidia_rtx_super_resolution: bool,
     pub nvidia_rtx_hdr: bool,
+    /// Image enhancement level: off, movies, Anime4K fast or Anime4K quality.
+    pub video_enhancement: crate::picture::Enhancement,
+    /// Motion interpolation: off, steady or fluid.
+    pub motion_smoothing: crate::picture::Motion,
+    /// Picture fine-tuning: Anime4K mode, effects and colours.
+    pub picture: crate::picture::Picture,
     /// UNC roots whose files the player may open besides the SEC-05 allow-list: the app's data
     /// directory when folder redirection put it on a file server (fix review RSEC-01,
     /// [`crate::media_source::is_allowed_player_source_in`]).
@@ -286,6 +292,9 @@ impl Default for PlayerInitConfig {
             decoder_priority: DecoderPriority::Auto,
             nvidia_rtx_super_resolution: false,
             nvidia_rtx_hdr: false,
+            video_enhancement: crate::picture::Enhancement::Off,
+            motion_smoothing: crate::picture::Motion::Off,
+            picture: crate::picture::Picture::default(),
             trusted_unc_roots: Vec::new(),
         }
     }

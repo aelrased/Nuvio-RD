@@ -45,6 +45,11 @@ const SECRET_PREFIXES: &[&str] = &[
     "server_credentials.credential.",
     "debrid_pending_device_authorization_",
     "nuvio_usenet_sources.profile_",
+    // Easynews login and settings of each profile.
+    "easynews_credentials.profile_",
+    // IPTV portals and M3U playlists of each profile (they carry user/password addresses).
+    "iptv_portals.profile_",
+    "iptv_playlists.profile_",
 ];
 
 /// `true` when the stored settings key `key` holds a secret.

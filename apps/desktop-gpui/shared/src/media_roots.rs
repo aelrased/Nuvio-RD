@@ -35,15 +35,15 @@ mod tests {
 
     #[test]
     fn only_a_redirected_app_data_directory_is_a_root() {
-        let local = roots_for(Path::new(r"C:\Users\someone\AppData\Roaming\Nuvio-rs"));
+        let local = roots_for(Path::new(r"C:\Users\someone\AppData\Roaming\Nuvio RD"));
         assert!(local.is_empty());
         let redirected = roots_for(Path::new(
-            r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio-rs",
+            r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio RD",
         ));
         if cfg!(windows) {
             assert_eq!(
                 redirected,
-                vec![r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio-rs".to_owned()]
+                vec![r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio RD".to_owned()]
             );
         } else {
             assert!(redirected.is_empty());

@@ -1,4 +1,4 @@
-Nuvio-rs for Windows comes with programs and libraries of others. Nuvio-rs itself is under the GNU
+Nuvio RD for Windows comes with programs and libraries of others. Nuvio RD itself is under the GNU
 General Public License, version 3 (LICENSE.txt). Its source: https://github.com/haaihond/NuvioDesktop-rs
 
 libmpv-2.dll

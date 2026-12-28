@@ -661,6 +661,73 @@ fn other_than(name: Option<String>, title: Option<&str>) -> Option<String> {
     })
 }
 
+/// TMDB-first title aliases for indexer searches and release verification: original-title forms,
+/// English/Latin TMDB alternative titles and translations, the elCinema fallback name for Arabic
+/// works, then local Arabic/Franco/folded variants. `meta.other_titles` also keeps the raw TMDB
+/// alternatives the lookup already carried.
+async fn enrich_title_metadata(
+    tmdb: &TmdbMetadataService,
+    api_key: &str,
+    meta: UsenetTitleMetadata,
+    kind: &str,
+) -> UsenetTitleMetadata {
+    use nuvio_core::title_names;
+    use nuvio_metadata::title_search;
+    use nuvio_metadata::tmdb::search_titles;
+
+    let title = meta.title.clone().unwrap_or_default();
+    let base = title_names::base_search_title(&title);
+    let original = meta.original_title.clone();
+    let english = async {
+        match meta.tmdb_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => search_titles::alternative_titles_for_search(tmdb.ids(), api_key, id, kind).await,
+            None => Vec::new(),
+        }
+    };
+    let cinema = async {
+        let candidate = [Some(base.as_str()), original.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|value| title_names::contains_arabic(value));
+        match candidate {
+            Some(value) => title_search::elcinema_names(value).await,
+            None => Vec::new(),
+        }
+    };
+    let (tmdb_names, el_names) = tokio::join!(english, cinema);
+    let original_forms: Vec<String> = original
+        .as_deref()
+        .map(title_names::original_title_forms)
+        .unwrap_or_default();
+    let explicit = title_search::merge_aliases(&base, &original_forms, &tmdb_names, &el_names, 6);
+    let mut aliases: Vec<String> = Vec::new();
+    let mut push = |value: &str| {
+        let value = value.trim();
+        if value.is_empty()
+            || value == base.trim()
+            || aliases.iter().any(|existing| existing == value)
+        {
+            return;
+        }
+        aliases.push(value.to_string());
+    };
+    for value in &explicit {
+        push(value);
+    }
+    for value in meta.other_titles.iter().flatten() {
+        push(value);
+    }
+    for value in title_search::local_source_aliases(&base, original.as_deref(), 24) {
+        push(&value);
+    }
+    let mut meta = meta;
+    if !base.is_empty() {
+        meta.title = Some(base);
+    }
+    meta.other_titles = (!aliases.is_empty()).then_some(aliases);
+    meta
+}
+
 impl UsenetMetadataSource for ShellMetadata {
     fn title(
         &self,
@@ -724,7 +791,7 @@ impl UsenetMetadataSource for ShellMetadata {
                 let external_ids = format!("tv/{numeric}/external_ids");
                 let tvdb = ids.fetch::<ExternalIds>(&external_ids, &key, &[]);
                 let (same_title, tvdb) = futures::join!(same_title, tvdb);
-                return Ok(UsenetTitleMetadata {
+                let found = UsenetTitleMetadata {
                     imdb_id: imdb,
                     tmdb_id: Some(lookup.tmdb_id.clone()),
                     tvdb_id: tvdb.and_then(|ids| ids.tvdb_id).map(|id| id.to_string()),
@@ -736,7 +803,8 @@ impl UsenetMetadataSource for ShellMetadata {
                     votes: lookup.votes,
                     same_title_series: same_title,
                     other_titles: None,
-                });
+                };
+                return Ok(enrich_title_metadata(&tmdb, &key, found, "tv").await);
             }
             let id = match tmdb_id {
                 Some(id) => Some(id),
@@ -783,7 +851,7 @@ impl UsenetMetadataSource for ShellMetadata {
                 }
                 Some(all)
             });
-            Ok(UsenetTitleMetadata {
+            let found = UsenetTitleMetadata {
                 imdb_id: imdb,
                 tmdb_id: id,
                 original_title: other_than(
@@ -797,7 +865,8 @@ impl UsenetMetadataSource for ShellMetadata {
                     .and_then(year_of),
                 title,
                 ..Default::default()
-            })
+            };
+            Ok(enrich_title_metadata(&tmdb, &key, found, "movie").await)
         }
         .boxed()
     }

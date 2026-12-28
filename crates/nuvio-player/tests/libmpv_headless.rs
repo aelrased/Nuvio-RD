@@ -79,7 +79,7 @@ fn silence(seconds: u32) -> Vec<u8> {
 
 /// Writes a 3-second silent WAV plus a one-cue SRT file.
 fn write_fixtures() -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("nuvio-rs-libmpv-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("nuvio-rd-libmpv-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let wav_path = dir.join("silence.wav");
     std::fs::write(&wav_path, silence(3)).unwrap();
@@ -441,7 +441,7 @@ fn headless_session_loads_plays_and_tears_down() {
     assert!(!ended.is_playing());
 
     // A missing file surfaces as an end-file error event.
-    session.command(&["loadfile", "Z:/definitely/missing/nuvio-rs-test.mkv"]);
+    session.command(&["loadfile", "Z:/definitely/missing/nuvio-rd-test.mkv"]);
     let mut error_event = None;
     let _ = wait_for(&session, Duration::from_secs(10), |event| {
         error_event = session.handle_event(event);

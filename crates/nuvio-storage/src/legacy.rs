@@ -215,7 +215,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nuvio-rs-legacy-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nuvio-rd-legacy-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn missing_folder_is_empty_not_an_error() {
-        let storage = LegacyDesktopStorage::new(std::env::temp_dir().join("nuvio-rs-legacy-missing-xyz"));
+        let storage = LegacyDesktopStorage::new(std::env::temp_dir().join("nuvio-rd-legacy-missing-xyz"));
         assert!(!storage.exists());
         assert!(storage.snapshot(1).unwrap().is_empty());
     }

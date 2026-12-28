@@ -35,10 +35,15 @@ pub fn ipv4_first(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
 
 /// The system resolver (`getaddrinfo`, as `Dns.SYSTEM`) with [`ipv4_first`] applied and its
 /// answers kept for [`LOOKUP_CACHE_TTL`].
+///
+/// The shared [`Ipv4FirstResolver::system`] instance first asks the DNS-over-HTTPS provider
+/// chosen in Settings → Network ([`crate::doh`]) and falls back to the system resolver; explicit
+/// test lookups skip DoH.
 pub struct Ipv4FirstResolver {
     lookup: Lookup,
     ttl: Duration,
     cache: LookupCache,
+    doh: bool,
 }
 
 impl std::fmt::Debug for Ipv4FirstResolver {
@@ -52,9 +57,11 @@ impl Ipv4FirstResolver {
     pub fn system() -> Arc<Self> {
         static SYSTEM: OnceLock<Arc<Ipv4FirstResolver>> = OnceLock::new();
         Arc::clone(SYSTEM.get_or_init(|| {
-            Self::with_lookup(Arc::new(|host| {
-                (host, 0).to_socket_addrs().map(Iterator::collect)
-            }))
+            Self::with_lookup_and_doh(
+                Arc::new(|host| (host, 0).to_socket_addrs().map(Iterator::collect)),
+                LOOKUP_CACHE_TTL,
+                true,
+            )
         }))
     }
 
@@ -64,10 +71,15 @@ impl Ipv4FirstResolver {
     }
 
     pub fn with_lookup_and_ttl(lookup: Lookup, ttl: Duration) -> Arc<Self> {
+        Self::with_lookup_and_doh(lookup, ttl, false)
+    }
+
+    fn with_lookup_and_doh(lookup: Lookup, ttl: Duration, doh: bool) -> Arc<Self> {
         Arc::new(Self {
             lookup,
             ttl,
             cache: Arc::new(Mutex::new(HashMap::new())),
+            doh,
         })
     }
 }
@@ -84,8 +96,16 @@ impl Resolve for Ipv4FirstResolver {
         let lookup = Arc::clone(&self.lookup);
         let cache = Arc::clone(&self.cache);
         let ttl = self.ttl;
+        let doh = self.doh;
         let host = name.as_str().to_owned();
         Box::pin(async move {
+            if doh {
+                let from_doh = crate::doh::resolve_doh_addrs(&host).await;
+                if !from_doh.is_empty() {
+                    let addrs: Addrs = Box::new(ipv4_first(from_doh).into_iter());
+                    return Ok(addrs);
+                }
+            }
             if let Some(addrs) = cached(&cache, ttl, &host) {
                 let addrs: Addrs = Box::new(addrs.into_iter());
                 return Ok(addrs);

@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 
 use reqwest::Url;
@@ -199,8 +199,8 @@ impl LocalTargetGuard {
     }
 }
 
-/// System DNS resolution (as reqwest's default resolver) followed by
-/// [`LocalTargetGuard::filter_addrs`].
+/// DNS resolution (DNS-over-HTTPS when selected in Settings → Network, else the system resolver)
+/// followed by [`LocalTargetGuard::filter_addrs`].
 #[derive(Debug, Clone)]
 pub struct GuardedResolver(Arc<LocalTargetGuard>);
 
@@ -209,17 +209,15 @@ impl Resolve for GuardedResolver {
         let guard = Arc::clone(&self.0);
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let resolved = tokio::task::spawn_blocking(move || {
-                let addrs: Vec<SocketAddr> = (host.as_str(), 0).to_socket_addrs()?.collect();
-                guard
-                    .filter_addrs(&host, addrs)
-                    .map_err(|blocked| std::io::Error::new(std::io::ErrorKind::PermissionDenied, blocked))
-            })
-            .await
-            .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?
-            .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
+            let resolved = crate::doh::lookup_host(&host)
+                .await
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
+            let filtered = guard
+                .filter_addrs(&host, resolved)
+                .map_err(|blocked| std::io::Error::new(std::io::ErrorKind::PermissionDenied, blocked))
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
             // `DesktopIPv4FirstDns`, as on every other client.
-            let addrs: Addrs = Box::new(crate::ipv4_first::ipv4_first(resolved).into_iter());
+            let addrs: Addrs = Box::new(crate::ipv4_first::ipv4_first(filtered).into_iter());
             Ok(addrs)
         })
     }

@@ -62,10 +62,12 @@ impl Delivery {
         self.prepared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// The pictures so far are of no use, so nobody will take the last one.
-    #[cfg(target_os = "linux")]
+    /// The last picture will never be taken (the output dropped it), so stop waiting for its
+    /// acknowledgement; otherwise `should_draw` would refuse every frame after a channel switch.
     pub(super) fn forget(&self) {
-        *self.state.lock().unwrap() = State::default();
+        if matches!(self.policy, Policy::Bounded) {
+            *self.state.lock().unwrap() = State::default();
+        }
     }
 
     fn consumed(&self, id: ImageId) {
@@ -109,8 +111,11 @@ impl Receiver {
 
     pub fn borrow_and_update(&mut self) -> watch::Ref<'_, Output> {
         let view = self.output.borrow_and_update();
-        if let Some(frame) = &view.frame {
-            self.delivery.consumed(frame.id);
+        match &view.frame {
+            Some(frame) => self.delivery.consumed(frame.id),
+            // A cleared frame (source switch) throws away the prepared picture: nobody will
+            // acknowledge it, so release the delivery slot instead of stalling every draw.
+            None => self.delivery.forget(),
         }
         view
     }

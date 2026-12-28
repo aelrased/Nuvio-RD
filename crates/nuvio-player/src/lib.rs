@@ -10,6 +10,8 @@ pub mod mpv_errors;
 pub mod mpv_ffi;
 pub mod mpv_session;
 pub mod next_episode;
+pub mod picture;
+pub mod visuals;
 pub mod skip_intro;
 pub mod skip_sources;
 pub mod subtitle_cues;
@@ -17,6 +19,8 @@ pub mod subtitle_matching;
 pub mod subtitle_selection;
 pub mod track_selection;
 pub mod tracks;
+
+pub use nuvio_core::picture::{AnimeMode, Enhancement, Motion, Picture};
 
 /// The native playback session used by the desktop service adapters.
 pub type NativePlayer = mpv_session::MpvSession;

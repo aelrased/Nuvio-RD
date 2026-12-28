@@ -1026,6 +1026,7 @@ pub fn download_articles_from(url: &str) -> io::Result<Vec<String>> {
     runtime.block_on(async {
         let client = reqwest::Client::builder()
             .no_proxy()
+            .dns_resolver(nuvio_net::doh::resolver())
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(30))
             .build()

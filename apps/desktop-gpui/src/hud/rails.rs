@@ -54,7 +54,7 @@ fn marked(row: Stateful<Div>, _list: &'static str, _index: usize, _label: &str) 
 }
 
 /// `.track-row`, with the mark of the chosen one at its end.
-fn track_row(
+pub(super) fn track_row(
     list: &'static str,
     index: usize,
     label: &str,
@@ -99,7 +99,7 @@ fn track_row(
 }
 
 /// `.track-check` takes its place in every row.
-fn check(selected: bool, cx: &Context<Player>) -> gpui::Svg {
+pub(super) fn check(selected: bool, cx: &Context<Player>) -> gpui::Svg {
     let ink = Ink::of(cx);
     icon("icon-check", ink.size(18., 21.))
         .text_color(rgb(ink.on_accent))
@@ -107,7 +107,7 @@ fn check(selected: bool, cx: &Context<Player>) -> gpui::Svg {
 }
 
 /// `.track-label`.
-fn label(text: impl Into<gpui::SharedString>) -> Div {
+pub(super) fn label(text: impl Into<gpui::SharedString>) -> Div {
     div()
         .min_w_0()
         .truncate()
@@ -129,7 +129,7 @@ fn empty(text: &'static str) -> Div {
         .child(text)
 }
 
-fn track_list(id: &'static str, height: f32, audio: bool, cx: &Context<Player>) -> Stateful<Div> {
+pub(super) fn track_list(id: &'static str, height: f32, audio: bool, cx: &Context<Player>) -> Stateful<Div> {
     let ink = Ink::of(cx);
     div()
         .id(id)
@@ -274,6 +274,7 @@ impl Player {
         let title = match panel {
             Panel::Audio => text("compose_player_audio_tracks", "Audio Tracks"),
             Panel::Subtitles => text("compose_player_subtitles", "Subtitles"),
+            Panel::Picture => text("compose_player_picture_quality", "Picture quality"),
             _ => text("compose_player_speed", "Playback speed"),
         };
         let (size, line) = match (height <= 680., ink.wide) {
@@ -298,6 +299,8 @@ impl Player {
             let list = track_list("tracks", room.height, true, cx);
             let list = if panel == Panel::Audio {
                 self.audio_rows(list, cx)
+            } else if panel == Panel::Picture {
+                self.picture_rows(list, cx)
             } else {
                 self.speed_rows(list, cx)
             };
@@ -678,7 +681,7 @@ impl Player {
 type Line = (usize, String, String);
 
 /// `.audio-rail-panel .track-row`.
-fn audio_row(row: Stateful<Div>, ink: &Ink) -> Stateful<Div> {
+pub(super) fn audio_row(row: Stateful<Div>, ink: &Ink) -> Stateful<Div> {
     row.px(px(ink.size(12., 16.)))
         .py(px(ink.size(8., 13.)))
         .min_h(px(ink.size(42., 58.)))

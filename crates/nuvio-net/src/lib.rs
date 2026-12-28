@@ -5,6 +5,7 @@
 //! opt-in "Use IPv4 only" setting binds sockets to IPv4 so dual-stack hosts never race IPv6.
 //! Names resolve IPv4 first, as `DesktopIPv4FirstDns` makes them for the upstream OkHttp client.
 
+pub mod doh;
 pub mod image_cache;
 pub mod ipv4_first;
 pub mod log_privacy;
@@ -380,13 +381,26 @@ impl HttpClient {
         extra_headers: &[(String, String)],
         force_refresh: bool,
     ) -> Result<String, NetError> {
+        self.get_text_limited(url, extra_headers, force_refresh, MAX_TEXT_BYTES)
+            .await
+    }
+
+    /// [`HttpClient::get_text`] with an explicit body limit, for large API catalogs (Xtream
+    /// `get_vod_streams` / `get_series` can be tens of megabytes).
+    pub async fn get_text_limited(
+        &self,
+        url: &str,
+        extra_headers: &[(String, String)],
+        force_refresh: bool,
+        max_bytes: usize,
+    ) -> Result<String, NetError> {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         if force_refresh {
             headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         }
         append_headers(&mut headers, extra_headers);
-        let bytes = self.get_limited(url, headers, MAX_TEXT_BYTES).await?.bytes;
+        let bytes = self.get_limited(url, headers, max_bytes).await?.bytes;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 

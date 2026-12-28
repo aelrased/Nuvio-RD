@@ -104,7 +104,13 @@ mod native {
     impl VideoSurface {
         /// Call on GPUI's thread, whose message loop the window then uses.
         pub(crate) fn open(host: Option<isize>) -> Option<Self> {
-            if cfg!(test) || std::env::var("NUVIO_GPUI_VIDEO").as_deref() == Ok("software") {
+            // Software frames through GPUI are the reliable default on Windows: the child
+            // window under GPUI's DirectComposition window can stay invisible on some hybrid/
+            // virtual display setups (audio plays while the picture is black). Opt back into the
+            // native child surface with `NUVIO_GPUI_VIDEO=window`.
+            let native_surface =
+                std::env::var("NUVIO_GPUI_VIDEO").as_deref() == Ok("window");
+            if cfg!(test) || !native_surface {
                 return None;
             }
             let host = host?;

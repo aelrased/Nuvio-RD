@@ -585,13 +585,42 @@ impl BuiltInUsenetService {
             attempts.push(by_title.clone());
         }
         // Indexers search Latin text; an original title in another script would find nothing.
+        let mut tried: Vec<String> = [&by_title.title, &by_title.original_title]
+            .into_iter()
+            .flatten()
+            .map(|title| title.trim().to_lowercase())
+            .filter(|title| !title.is_empty())
+            .collect();
         if let Some(original) = by_title
             .original_title
             .clone()
             .filter(|title| protocol::has_latin_letter(title))
         {
+            if !tried.contains(&original.trim().to_lowercase()) {
+                tried.push(original.trim().to_lowercase());
+            }
             attempts.push(UsenetSearchRequest {
                 title: Some(original),
+                original_title: by_title.title.clone(),
+                ..by_title.clone()
+            });
+        }
+        // TMDB-first aliases and local Arabic/Franco spellings (other_titles), in order, limited
+        // to a few Latin queries so one search never floods every indexer.
+        for alias in by_title
+            .other_titles
+            .iter()
+            .flatten()
+            .filter(|alias| protocol::has_latin_letter(alias))
+            .take(8)
+        {
+            let key = alias.trim().to_lowercase();
+            if key.is_empty() || tried.contains(&key) {
+                continue;
+            }
+            tried.push(key);
+            attempts.push(UsenetSearchRequest {
+                title: Some(alias.clone()),
                 original_title: by_title.title.clone(),
                 ..by_title.clone()
             });

@@ -17,8 +17,9 @@ pub(super) fn colors(a: &Desktop) -> &nuvio_core::theme::ThemePalette {
         .map(|d| &d.theme.palette)
         .unwrap_or_else(|| palette())
 }
-const TABS: [(Section, &str); 4] = [
+const TABS: [(Section, &str); 5] = [
     (Section::Home, "nav-home"),
+    (Section::LiveTv, "nav-live"),
     (Section::Search, "nav-search"),
     (Section::Library, "nav-library"),
     (Section::Settings, "nav-settings"),

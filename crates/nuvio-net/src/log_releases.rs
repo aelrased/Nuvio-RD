@@ -1,4 +1,4 @@
-//! Release names in the log (LOG-09): `nuvio-rs.log` shows `release-1a2b3c4d` where a line names a
+//! Release names in the log (LOG-09): `nuvio-rd.log` shows `release-1a2b3c4d` where a line names a
 //! release, so a tester who posts it does not publish what they watch. The code is the same for
 //! the same release in every line of a run, and [`release_label`] adds what a report needs: the
 //! resolution, the size and where the release came from.
@@ -683,7 +683,7 @@ mod tests {
             "addon \"Addon One 4K\": debrid cache check took 81 ms",
             "engine usenet-desktop-7aa1cabcf859a259 started in 81 ms",
             "loaded libmpv from ~\\AppData\\Local\\Programs\\app\\libmpv-2.dll",
-            "usenet engine: Some(\"/usr/lib/nuvio-rs/engines/nuvio-usenet\")",
+            "usenet engine: Some(\"/usr/lib/nuvio-rd/engines/nuvio-usenet\")",
             "ID3D11VideoProcessorEnumerator1 failed: 0x80070057, hwdec=d3d11va-copy",
             "Video: hevc (Main 10), yuv420p10le(tv, bt2020nc/bt2020/smpte2084), 3840x2160",
             "WebView2 131.0.2903.112, libmpv 0.39.0, Windows 10.0.26300, driver 31.0.101.5590",

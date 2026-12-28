@@ -57,10 +57,10 @@ jobs:
           bin="$PROGRAM"
           test "$(lipo -archs "$bin")" = arm64
           python3 tools/package-native/package.py macos --binary "$bin" --bundle-only --output "$RUNNER_TEMP/bundle"
-          app="$RUNNER_TEMP/bundle/Nuvio-rs.app"
+          app="$RUNNER_TEMP/bundle/Nuvio RD.app"
           plutil -lint "$app/Contents/Info.plist"
-          cmp "$bin" "$app/Contents/MacOS/Nuvio-rs"
-          "$app/Contents/MacOS/Nuvio-rs" --help
+          cmp "$bin" "$app/Contents/MacOS/Nuvio RD"
+          "$app/Contents/MacOS/Nuvio RD" --help
           echo "APP_PATH=$app" >> "$GITHUB_ENV"
           echo "BINARY_SHA=$(shasum -a 256 "$bin" | awk '{print $1}')" >> "$GITHUB_ENV"
       - name: Package the verified bundle
@@ -70,7 +70,7 @@ jobs:
           out="$RUNNER_TEMP/macos"
           mkdir "$out"
           if [[ "$OUTPUT" != dmg ]]; then
-            ditto -c -k --keepParent "$APP_PATH" "$out/Nuvio-rs-arm64.zip"
+            ditto -c -k --keepParent "$APP_PATH" "$out/Nuvio RD-arm64.zip"
           fi
           if [[ "$OUTPUT" != app ]]; then
             python3 tools/package-native/package.py macos --binary "$PROGRAM" --output "$RUNNER_TEMP/dmg"

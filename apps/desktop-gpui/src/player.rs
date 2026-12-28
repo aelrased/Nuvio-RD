@@ -50,6 +50,10 @@ pub enum Command {
     /// What an alignment ended with.
     SubtitleDelay(i32),
     AttachCaption,
+    /// New image-enhancement, motion and picture options.
+    Picture(nuvio_player::visuals::PictureSettings),
+    /// Hold-to-compare: show the untouched picture while true.
+    PictureCompare(bool),
 }
 
 /// Ordered to match the release player-ui speed panel.
@@ -200,6 +204,8 @@ impl Command {
                     cue_applied = true;
                 }
             }
+            // Applied by the player loop (shader files and mpv properties), not here.
+            Self::Picture(_) | Self::PictureCompare(_) => {}
             Self::Toggle if session.is_ended() => {
                 session.seek_to_ms(0);
                 session.set_paused(false);
@@ -433,6 +439,20 @@ struct Caption {
 type CaptionInbox = Arc<Mutex<Option<Caption>>>;
 /// The latest subtitle style asked for: quick changes replace each other.
 type LookInbox = Arc<Mutex<Option<CaptionLook>>>;
+#[derive(Clone, Default)]
+struct LoadInbox(Arc<Mutex<Option<(String, Vec<String>)>>>);
+
+impl LoadInbox {
+    fn put(&self, url: String, header_lines: Vec<String>) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some((url, header_lines));
+        }
+    }
+    fn take(&self) -> Option<(String, Vec<String>)> {
+        self.0.lock().ok().and_then(|mut slot| slot.take())
+    }
+}
+
 pub struct Connection {
     pending: Overflow,
     captions: CaptionInbox,
@@ -440,6 +460,19 @@ pub struct Connection {
     viewport: watch::Sender<Option<Viewport>>,
     speed_hold: Arc<AtomicU64>,
     look: LookInbox,
+    loads: LoadInbox,
+    /// Cleared when the playback thread ends (an error, a closed player or a finished file)
+    /// so the owner can tell a dead session from one that can take another source.
+    alive: Arc<AtomicBool>,
+}
+
+/// Marks a playback thread as ended however it leaves its closure.
+struct AliveGuard(Arc<AtomicBool>);
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
@@ -454,12 +487,28 @@ pub(super) fn fixture_connection() -> (Connection, mpsc::Receiver<Command>) {
             captions: Default::default(),
             speed_hold: Default::default(),
             look: Default::default(),
+            loads: Default::default(),
+            alive: Arc::new(AtomicBool::new(true)),
         },
         rx,
     )
 }
 
 impl Connection {
+    /// Loads another source in the same libmpv session (the Live TV preview reuses its player
+    /// instead of starting a new decoder for every channel).
+    pub fn switch_source(&self, url: String, header_lines: Vec<String>) {
+        if self.is_alive() {
+            self.loads.put(url, header_lines);
+        }
+    }
+
+    /// Whether the playback thread is still running. A session that failed or finished its
+    /// file cannot switch to another source; the owner has to open a fresh one.
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
     pub(crate) fn set_caption_look(&self, look: CaptionLook) {
         if let Ok(mut inbox) = self.look.lock() {
             *inbox = Some(look);
@@ -799,6 +848,10 @@ fn open_with_delivery(
     let speed_mailbox = speed_hold.clone();
     let look = LookInbox::default();
     let look_inbox = look.clone();
+    let loads = LoadInbox::default();
+    let worker_loads = loads.clone();
+    let alive = Arc::new(AtomicBool::new(true));
+    let worker_alive = alive.clone();
     let (output, updates) = watch::channel(Output::default());
     let (viewport, sizes) = watch::channel(None);
     let (wake, pending_frame) = signal::channel(1);
@@ -814,6 +867,7 @@ fn open_with_delivery(
         .spawn(move || {
             #[cfg(target_os = "linux")]
             let _running = running;
+            let _alive = AliveGuard(worker_alive);
             if let Err(message) = play(
                 cfg,
                 tracks,
@@ -825,6 +879,7 @@ fn open_with_delivery(
                 worker_captions,
                 speed_mailbox,
                 look_inbox,
+                worker_loads,
                 delivery,
                 wake,
                 pending_frame,
@@ -841,6 +896,8 @@ fn open_with_delivery(
             captions,
             speed_hold,
             look,
+            loads,
+            alive,
         },
         consumer,
     ))
@@ -933,6 +990,7 @@ fn play(
     captions: CaptionInbox,
     speed_hold: Arc<AtomicU64>,
     look: LookInbox,
+    loads: LoadInbox,
     delivery: Arc<Delivery>,
     wake: signal::Sender<()>,
     mut pending: signal::Receiver<()>,
@@ -1019,6 +1077,7 @@ fn play(
     // mpv/render.h: creation, draws and destruction share one thread. Never
     // wait on a synchronous mpv client call from that thread.
     let size = Mutex::new(Some([0, 0]));
+    let worker_delivery = delivery.clone();
     let result = thread::scope(|scope| {
         let (ready, attached) = mpsc::sync_channel(1);
         let target = &size;
@@ -1168,6 +1227,19 @@ fn play(
                     )
                 });
             let subtitles = subtitles.as_ref();
+            let mut visuals = nuvio_player::visuals::Visuals::new(
+                crate::services::shader_cache().map(std::path::PathBuf::from),
+            );
+            let mut picture = nuvio_player::visuals::PictureSettings {
+                enhancement: cfg.video_enhancement,
+                motion: cfg.motion_smoothing,
+                picture: cfg.picture,
+            }
+            .sanitized();
+            if let Err(error) = visuals.apply(&session, picture) {
+                log::warn!("picture enhancement: {error}");
+            }
+            let mut watchdog = nuvio_player::visuals::Watchdog::new();
             let mut last_loading = None;
             let mut last_tracks = None::<Arc<PlayerPlaybackSnapshot>>;
             let mut last_update = Instant::now();
@@ -1188,6 +1260,31 @@ fn play(
             let mut was_on_card = false;
             let mut log = MpvErrorLog::default();
             loop {
+                if let Some((url, header_lines)) = loads.take() {
+                    cfg.source_url = url;
+                    cfg.header_lines = header_lines;
+                    session.set_headers(&cfg.header_lines);
+                    log.clear();
+                    display_size = [0; 2];
+                    last_video_info = None;
+                    refresh = true;
+                    watchdog.restart();
+                    output.send_modify(|out| {
+                        out.frame = None;
+                        out.surface = None;
+                        out.error = None;
+                        out.broken = None;
+                    });
+                    worker_delivery.forget();
+                    session.set_paused(false);
+                    if let Err(error) = session.replace_source(&cfg.source_url) {
+                        log::warn!("switching channel failed: {error}");
+                        output.send_modify(|out| {
+                            out.error = Some("Could not play this file or stream.")
+                        });
+                        return Err("Could not play this file or stream.");
+                    }
+                }
                 // Bound a drain so sustained input cannot starve the decoder event loop.
                 for _ in 0..16 {
                     let next = {
@@ -1201,23 +1298,41 @@ fn play(
                         }
                     };
                     let Some(command) = next else { break };
-                    if matches!(command, Command::Speed(_)) {
-                        if let Some(base) = base_speed.take() {
-                            session.set_speed(base);
+                    match command {
+                        Command::Picture(next) => {
+                            picture = next.sanitized();
+                            if let Err(error) = visuals.apply(&session, picture) {
+                                log::warn!("picture enhancement: {error}");
+                            }
+                            watchdog.restart();
                         }
-                        active_hold = 0;
+                        Command::PictureCompare(on) => {
+                            visuals.set_compare(on);
+                            if let Err(error) = visuals.apply(&session, picture) {
+                                log::warn!("picture compare: {error}");
+                            }
+                            watchdog.restart();
+                        }
+                        other => {
+                            if matches!(other, Command::Speed(_)) {
+                                if let Some(base) = base_speed.take() {
+                                    session.set_speed(base);
+                                }
+                                active_hold = 0;
+                            }
+                            other.apply(
+                                &session,
+                                &mut tracks,
+                                output,
+                                &captions,
+                                track_preferences
+                                    .as_ref()
+                                    .and_then(|prefs| prefs.delay_store.as_ref()),
+                                subtitles,
+                            );
+                            refresh = true;
+                        }
                     }
-                    command.apply(
-                        &session,
-                        &mut tracks,
-                        output,
-                        &captions,
-                        track_preferences
-                            .as_ref()
-                            .and_then(|prefs| prefs.delay_store.as_ref()),
-                        subtitles,
-                    );
-                    refresh = true;
                 }
                 if let Some(delay) = delays.lock().ok().and_then(|mut inbox| inbox.take()) {
                     let store = track_preferences.as_ref().and_then(|prefs| prefs.delay_store.as_ref());
@@ -1262,6 +1377,11 @@ fn play(
                 }
                 if renderer.as_ref().is_some_and(|renderer| renderer.is_finished()) {
                     return Err("The video renderer stopped.");
+                }
+                if let Some(lowered) =
+                    watchdog.poll(&session, &mut picture, &mut visuals, Instant::now())
+                {
+                    log::info!("picture automatically lowered: {lowered:?}");
                 }
                 let Some(event) = session.wait_event(0.02) else {
                     return Ok(());
@@ -1331,6 +1451,11 @@ fn play(
                     MpvEvent::VideoReconfig | MpvEvent::FileLoaded => {
                         let (w, h) = session.video_size();
                         display_size = [w, h];
+                        // Anime4K mode depends on the video's resolution and the file is known now.
+                        if let Err(error) = visuals.apply(&session, picture) {
+                            log::warn!("picture enhancement: {error}");
+                        }
+                        watchdog.restart();
                         // Publish fresh decoder metadata even on a paused video.
                         last_video_info = None;
                         refresh = true;
@@ -2223,6 +2348,7 @@ mod mailbox_tests {
             captions: Default::default(),
             speed_hold: Default::default(),
             look: Default::default(),
+            loads: Default::default(),
         };
         connection.try_send(Command::Toggle).unwrap();
         for t in 0..100 {

@@ -89,7 +89,7 @@ foreach ($name in @('baseline','fixed')) {
   $expected=if ($name -eq 'fixed') { 2 } else { 3 }
   $actual=Get-Subsystem $exe
   if ($actual -ne $expected) { throw 'PE subsystem mismatch.' }
-  Test-Cli $exe '--help' 0 'nuvio-rs [FILE | HTTP(S) URL]' $true
+  Test-Cli $exe '--help' 0 'nuvio-rd [FILE | HTTP(S) URL]' $true
   Test-Cli $exe '--unsupported-smoke-option' 2 'Unsupported Nuvio route or option.' $false
   Write-Host ('Isolated Rust fixture {0}: PE subsystem={1}; redirected help/0 and invalid-option stderr/2 pass.' -f $name,$actual)
 }
@@ -98,7 +98,7 @@ if ($ProductionExecutable) {
   $exe=(Resolve-Path -LiteralPath $ProductionExecutable).Path
   if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ine $ExpectedExecutableSha256) { throw 'Production executable digest mismatch.' }
   if ((Get-Subsystem $exe) -ne 2) { throw 'Production executable is not GUI subsystem.' }
-  Test-Cli $exe '--help' 0 'nuvio-rs [FILE | HTTP(S) URL]' $true
+  Test-Cli $exe '--help' 0 'nuvio-rd [FILE | HTTP(S) URL]' $true
   Test-Cli $exe '--unsupported-smoke-option' 2 'Unsupported Nuvio route or option.' $false
   Write-Host 'Production x64 PE subsystem=2; redirected help/0 and invalid-option stderr/2 pass. GUI runtime not tested by this probe.'
 }

@@ -153,6 +153,7 @@ impl Server {
         let mut response = Client::builder()
             .redirect(Policy::limited(10))
             .timeout(Duration::from_secs(15))
+            .dns_resolver(nuvio_net::doh::resolver())
             .build()
             .map_err(|_| unavailable())?
             .get(url.clone())

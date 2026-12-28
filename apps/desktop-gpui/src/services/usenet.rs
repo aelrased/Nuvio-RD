@@ -504,6 +504,48 @@ impl Data {
         Ok(lease)
     }
 
+    /// Prepares a built-in Easynews row: its NZB comes from Easynews' POST-only endpoint through
+    /// the local relay, and the Easynews account's own NNTP server fetches the articles.
+    pub async fn prepare_easynews(
+        &self,
+        row: &StreamItem,
+        season: Option<i32>,
+        episode: Option<i32>,
+    ) -> Result<Lease> {
+        let access = &self.engines.usenet;
+        if !access.installed() {
+            return Err("The Usenet engine is not installed.".into());
+        }
+        let settings = self.easynews_settings();
+        if !settings.usable() {
+            return Err("Set up Easynews in Settings → Services → Easynews first.".into());
+        }
+        let nzb_url = nuvio_engines::usenet::easynews::open_stream(row, &settings).await?;
+        let hit = nuvio_engines::usenet::easynews::hit_from_stream(row).ok();
+        let mut release = row.clone();
+        release.nzb_url = Some(nzb_url);
+        release.nzb_servers = vec![nuvio_engines::usenet::easynews::nntp_server_url(&settings)];
+        if let Some(hit) = &hit {
+            release.usenet_season = hit.season.map(|value| value as i32).or(season);
+            release.usenet_episode = hit.episode.map(|value| value as i32).or(episode);
+        }
+        let usenet = self.tracking().usenet();
+        let opened = usenet
+            .open_release(release, (season, episode))
+            .await
+            .map_err(|failure| failure_text(&failure))?;
+        let lease = Lease {
+            url: opened.prepared.url.unwrap_or_default(),
+            kept: usenet.kept(opened.current),
+        };
+        if !engine_urls::is_session(&lease.url)
+            || !nuvio_core::media_source::is_allowed_player_source(&lease.url)
+        {
+            return Err("The Usenet engine did not provide a valid local playback route.".into());
+        }
+        Ok(lease)
+    }
+
     /// A release that was kept from the last time (`restoreForReuse`), as a row that opens it.
     pub(super) fn kept_usenet(
         &self,

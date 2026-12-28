@@ -29,6 +29,7 @@ impl AssetSource for Assets {
             "calendar-right" => Some(include_bytes!("../assets/calendar/right.svg")),
             "collection-fullscreen" => Some(include_bytes!("../assets/collections/fullscreen.svg")),
             "nav-home" => Some(include_bytes!("../assets/nav/home.svg")),
+            "nav-live" | "top-live" => Some(include_bytes!("../assets/nav/live-tv.svg")),
             "window-minimise" => Some(include_bytes!("../assets/window/minimise.svg")),
             "window-maximise" => Some(include_bytes!("../assets/window/maximise.svg")),
             "window-restore" => Some(include_bytes!("../assets/window/restore.svg")),

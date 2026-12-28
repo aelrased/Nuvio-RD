@@ -74,7 +74,7 @@ mod tests {
 
     #[test]
     fn saves_atomically_and_recovers_from_corruption() {
-        let dir = std::env::temp_dir().join(format!("nuvio-rs-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nuvio-rd-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let file = SettingsFile::new(dir.join("settings.json"));
         assert_eq!(file.load(), AppSettings::default());

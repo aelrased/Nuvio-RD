@@ -26,6 +26,7 @@ nuvio-player = { path = "../../crates/nuvio-player" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 nuvio-party = { path = "../../crates/nuvio-party" }
 nuvio-engines = { path = "../../crates/nuvio-engines" }
+nuvio-iptv = { path = "../../crates/nuvio-iptv" }
 tempfile = "3"
 sys-locale = "0.3"
 nuvio-metadata = { path = "../../crates/nuvio-metadata" }

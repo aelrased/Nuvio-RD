@@ -4812,6 +4812,7 @@ dependencies = [
  "nuvio-engines",
  "nuvio-gpui-party",
  "nuvio-gpui-tracking",
+ "nuvio-iptv",
  "nuvio-metadata",
  "nuvio-net",
  "nuvio-party",
@@ -4898,6 +4899,20 @@ name = "nuvio-gpui-tracking-macros"
 version = "0.1.0"
 
 [[package]]
+name = "nuvio-iptv"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "nuvio-core",
+ "nuvio-net",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "nuvio-metadata"
 version = "0.1.0"
 dependencies = [
@@ -4922,6 +4937,8 @@ dependencies = [
  "nuvio-core",
  "regex",
  "reqwest",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -4933,6 +4950,7 @@ dependencies = [
  "base64 0.22.1",
  "futures",
  "nuvio-core",
+ "nuvio-net",
  "rand 0.9.5",
  "reqwest",
  "serde",
@@ -4993,6 +5011,7 @@ dependencies = [
  "httpdate",
  "keyring",
  "nuvio-core",
+ "nuvio-net",
  "nuvio-storage",
  "os_info",
  "rand 0.9.5",

@@ -1,4 +1,4 @@
-# Nuvio-rs desktop development
+# Nuvio RD desktop development
 
 **Dedicated repository build:** Native code selects the installed JetBrains Sans family if available, then an already installed Inter family, otherwise the platform UI font. Neither font is downloaded or bundled. Inter is [SIL OFL 1.1](https://github.com/rsms/inter/blob/master/LICENSE.txt) and is an optional approximation rather than reference typography. Historical original-vs-GPUI measurements in this guide are not reproduced automatically on a system-font host.
 

@@ -42,6 +42,7 @@ pub fn usenet_http_client(socket: Duration, request: Duration) -> reqwest::Clien
         .no_proxy()
         // An indexer's URL carries its API key (TST-38).
         .referer(false)
+        .dns_resolver(nuvio_net::doh::resolver())
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(socket)
         .timeout(request)

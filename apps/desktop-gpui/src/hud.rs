@@ -612,24 +612,33 @@ impl Player {
                     false,
                 ))
                 .child(item(
-                    button("speed", speed_label, cx, |v, _, _| v.toggle_panel(Panel::Speed)),
+                    button("speed", speed_label, cx, |v, _, cx| v.toggle_panel(Panel::Speed, cx)),
                     "icon-speed",
                     speed,
                     false,
                 ))
             })
             .child(item(
-                button("subs", subs, cx, |v, _, _| v.toggle_panel(Panel::Subtitles)),
+                button("subs", subs, cx, |v, _, cx| v.toggle_panel(Panel::Subtitles, cx)),
                 "icon-subs",
                 subs.into(),
                 false,
             ))
             .child(item(
-                button("audio", audio, cx, |v, _, _| v.toggle_panel(Panel::Audio)),
+                button("audio", audio, cx, |v, _, cx| v.toggle_panel(Panel::Audio, cx)),
                 "icon-audio",
                 audio.into(),
                 false,
             ))
+            .when(!pip, |row| {
+                let picture = text("compose_player_picture", "Picture");
+                row.child(item(
+                    button("picture", picture, cx, |v, _, cx| v.toggle_panel(Panel::Picture, cx)),
+                    "material:tune",
+                    picture.into(),
+                    false,
+                ))
+            })
             .when(!pip && self.integrated_playback(), |row| {
                 let sources = text("compose_player_sources", "Sources");
                 row.child(item(
@@ -654,8 +663,8 @@ impl Player {
             })
             .when(!pip && self.has_playback_chapters(), |row| {
                 row.child(item(
-                    button("chapters", chapters, cx, |v, _, _| {
-                        v.toggle_panel(Panel::Chapters)
+                    button("chapters", chapters, cx, |v, _, cx| {
+                        v.toggle_panel(Panel::Chapters, cx)
                     }),
                     "icon-chapters",
                     chapters.into(),
@@ -664,7 +673,7 @@ impl Player {
             })
             .when(wide, |row| {
                 row.child(item(
-                    button("info", info, cx, |v, _, _| v.toggle_panel(Panel::Info)),
+                    button("info", info, cx, |v, _, cx| v.toggle_panel(Panel::Info, cx)),
                     "icon-info",
                     info.into(),
                     false,

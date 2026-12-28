@@ -12,12 +12,15 @@ pub(crate) mod continue_watching;
 pub(crate) mod debrid;
 pub(crate) mod details;
 pub(crate) mod disk;
+pub(crate) mod dns;
 pub(crate) mod downloads;
 pub(crate) mod engine;
+pub(crate) mod easynews;
 pub(crate) mod episode_ratings;
 pub(crate) mod external_player;
 pub(crate) mod fresh_link;
 pub(crate) mod home;
+pub(crate) mod iptv;
 pub(crate) mod last_link;
 pub(crate) mod library;
 pub(crate) mod media_servers;
@@ -50,7 +53,7 @@ use nuvio_addons::{AddonClient, AddonRepository, CatalogRequest};
 use nuvio_core::{
     addons::{AddonCatalog, AddonManifest, ManagedAddon},
     meta::{MetaDetails, MetaPreview},
-    paths::{HostOs, app_dir},
+    paths::{HostOs, app_dir, migrate_previous_dir},
     streams::StreamItem,
 };
 use nuvio_net::{HttpClient, NetConfig};
@@ -74,6 +77,30 @@ pub(crate) fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+/// Moves the data, cache and log folders of the previous name (`Nuvio-rs`) to `Nuvio RD` once,
+/// so profiles, catalogs and saved portals carry over after the rename.
+pub(crate) fn migrate_previous_app_dirs() {
+    let os = HostOs::current();
+    let main_base = match os {
+        HostOs::Linux => dirs::config_dir(),
+        HostOs::MacOs | HostOs::Windows => dirs::data_dir(),
+    };
+    if let Some(base) = main_base {
+        migrate_previous_dir(&base, os);
+    }
+    if let Some(base) = dirs::cache_dir() {
+        migrate_previous_dir(&base, os);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(base) = dirs::state_dir() {
+        migrate_previous_dir(&base, os);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = dirs::home_dir() {
+        migrate_previous_dir(&home.join("Library").join("Logs"), os);
+    }
 }
 
 /// Same base-directory choice as the previous desktop client on each OS.
@@ -125,6 +152,7 @@ fn account_cache_id(db: &Database) -> Result<String> {
 impl Host {
     pub fn open() -> Result<Self> {
         let root = app_data_root()?;
+        dns::apply_at_startup(&root);
         let cache = dirs::cache_dir().map(|cache| app_dir(&cache, HostOs::current()));
         let protection = nuvio_secret_store::prepare_os_storage(&root, cache.as_deref()).map_err(err)?;
         Self::configured_with_protection(

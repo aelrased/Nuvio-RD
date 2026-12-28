@@ -1639,7 +1639,7 @@ mod tests {
 
     #[test]
     fn settings_kv_and_file_backed_wal() {
-        let dir = std::env::temp_dir().join(format!("nuvio-rs-db-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nuvio-rd-db-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("nuvio.db");
         {

@@ -1,11 +1,11 @@
-# Local native Nuvio-rs packaging
+# Local native Nuvio RD packaging
 
 `apps/desktop-gpui/tools/package-native/package.py` assembles an explicitly selected,
 already-built binary. It does not invoke Cargo, fetch dependencies, upload packages, touch
 running app settings, or register itself on the packaging host. Its default output contains
-no URL association. The installed name is **Nuvio-rs**. The app ID is `io.github.haaihond.NuvioRs`.
-Cargo still builds the `nuvio-gpui` target. Packaging installs `nuvio-rs` on Linux,
-`Nuvio-rs.exe` on Windows and `Nuvio-rs.app` on macOS. Existing profile data and
+no URL association. The installed name is **Nuvio RD**. The app ID is `io.github.haaihond.NuvioRs`.
+Cargo still builds the `nuvio-gpui` target. Packaging installs `nuvio-rd` on Linux,
+`Nuvio RD.exe` on Windows and `Nuvio RD.app` on macOS. Existing profile data and
 the optional `nuvio-gpui:` link scheme are unchanged. Earlier GPUI development
 packages have different install identifiers. Remove those separately to avoid
 duplicate launchers.
@@ -30,14 +30,14 @@ loader, and font stack instead of silently bundling a host runtime.
 PY=apps/desktop-gpui/tools/package-native/package.py
 python3 "$PY" linux --binary /path/to/nuvio-gpui --output /path/to/new-deb-output
 bash apps/desktop-gpui/tools/package-native/smoke-linux.sh \
-  /path/to/new-deb-output/nuvio-rs_0.1.0-beta.1_amd64.deb /path/to/nuvio-gpui
+  /path/to/new-deb-output/nuvio-rd_0.1.0-beta.1_amd64.deb /path/to/nuvio-gpui
 # Optional, operator-run installation after reviewing the package:
-# sudo apt install /path/to/new-deb-output/nuvio-rs_0.1.0-beta.1_amd64.deb
+# sudo apt install /path/to/new-deb-output/nuvio-rd_0.1.0-beta.1_amd64.deb
 ```
 
 The desktop entry advertises common local media types and uses one local path (`%f`).
 `--enable-protocol` adds a separate `nuvio-gpui:` desktop handler using
-`nuvio-rs --open-uri %u`; it does not change user's default association. Enable it only
+`nuvio-rd --open-uri %u`; it does not change user's default association. Enable it only
 after verifying the particular binary implements this entry point. The package never
 claims the original scheme from the fallback.
 
@@ -89,7 +89,7 @@ python "$tools/package.py" windows --binary C:/build/nuvio-gpui.exe `
   --speech-runtime C:/build/runtime/audiosync-runtime/onnxruntime.dll `
   --speech-runtime C:/build/runtime/audiosync-runtime/onnxruntime_providers_shared.dll `
   --licenses C:/build/runtime/licenses --makensis C:/build/runtime/nsis/makensis.exe --output C:/build/package
-& "$tools/smoke-installer.ps1" -Installer C:/build/package/Nuvio-rs-0.1.0-beta.1-x64-Setup.exe -Folder 'C:\build\try it'
+& "$tools/smoke-installer.ps1" -Installer C:/build/package/Nuvio RD-0.1.0-beta.1-x64-Setup.exe -Folder 'C:\build\try it'
 ```
 
 - `stage_windows_runtime.py` fetches libmpv, the torrent engine, the Usenet engine, the libraries for speech and NSIS,
@@ -114,7 +114,7 @@ libmpv of the package, and Home with an account. Not tried: a Windows without an
 Before it is given to others:
 
 - It is not signed, so Windows warns about it (SmartScreen).
-- It uses the data folder of the Tauri app, `%APPDATA%\Nuvio-rs`, unless `NUVIO_APP_NAME` says otherwise at build time.
+- It uses the data folder of the Tauri app, `%APPDATA%\Nuvio RD`, unless `NUVIO_APP_NAME` says otherwise at build time.
 - Provide the corresponding source for the distributed build and check the [third-party notices](../../third-party.md).
 
 ## macOS app and disk image
@@ -140,7 +140,7 @@ Gatekeeper. It never requests, stores, or transmits signing secrets. For distrib
 an operator with a Developer ID may sign explicitly (dylibs and other owned nested code
 first, then the bundle) using identities already in their Keychain, verify with
 `codesign --verify --deep --strict`, and create a local DMG from the signed app with
-`hdiutil create -volname 'Nuvio-rs' -srcfolder '/path/to/Nuvio-rs.app' -format UDZO Nuvio-rs.dmg`.
+`hdiutil create -volname 'Nuvio RD' -srcfolder '/path/to/Nuvio RD.app' -format UDZO Nuvio RD.dmg`.
 Notarization and stapling require a separate operator-approved process and are not run
 by these tools. macOS construction, signing, install, runtime linking, and URL events
 were **not** tested here.
@@ -186,11 +186,11 @@ and refuse existing Nuvio storage or redirected standard account paths.
 Restore the disposable snapshot to repeat.
 
 ```powershell
-.\apps\desktop-gpui\tools\package-native\smoke-windows.ps1 -Executable 'C:\absolute\Nuvio-rs.exe' -TestAccount nuvio-smoke-win -DisposableOffline
+.\apps\desktop-gpui\tools\package-native\smoke-windows.ps1 -Executable 'C:\absolute\Nuvio RD.exe' -TestAccount nuvio-smoke-win -DisposableOffline
 ```
 
 ```sh
-sh apps/desktop-gpui/tools/package-native/smoke-macos.sh '/Applications/Nuvio-rs.app' nuvio-smoke-mac --disposable-offline
+sh apps/desktop-gpui/tools/package-native/smoke-macos.sh '/Applications/Nuvio RD.app' nuvio-smoke-mac --disposable-offline
 ```
 
 Windows uses the actual local SID and OS known folders. macOS requires

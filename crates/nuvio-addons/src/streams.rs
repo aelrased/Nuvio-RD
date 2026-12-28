@@ -102,6 +102,7 @@ pub(crate) fn parse_stream(
         debrid_cache_status: None,
         debrid_resolved: false,
         server_target: None,
+        easynews: None,
     })
 }
 

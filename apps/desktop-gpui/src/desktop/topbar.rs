@@ -26,8 +26,9 @@ const HOLD: Duration = Duration::from_millis(500);
 /// A held tab that moves further than this is dragged instead.
 const SLOP: f32 = 18.;
 const GLOW_REACH: f32 = 300.;
-const TABS: [(Section, &str); 4] = [
+const TABS: [(Section, &str); 5] = [
     (Section::Home, "top-home"),
+    (Section::LiveTv, "top-live"),
     (Section::Search, "nav-search"),
     (Section::Library, "nav-library"),
     (Section::Settings, "top-person"),
@@ -46,7 +47,7 @@ pub(super) struct Bar {
     labels: Cell<Option<motion::Glide>>,
     frost: Cell<Option<motion::Glide>>,
     glow: Cell<Option<motion::Glide>>,
-    widths: Rc<RefCell<[f32; 4]>>,
+    widths: Rc<RefCell<[f32; 5]>>,
     track: Rc<Cell<Bounds<Pixels>>>,
     press: Option<Press>,
 }
@@ -58,7 +59,7 @@ impl Default for Bar {
             labels: Cell::new(None),
             frost: Cell::new(None),
             glow: Cell::new(None),
-            widths: Rc::new(RefCell::new([44.; 4])),
+            widths: Rc::new(RefCell::new([44.; 5])),
             track: Default::default(),
             press: None,
         }

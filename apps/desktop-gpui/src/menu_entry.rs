@@ -75,7 +75,7 @@ fn text(id: &str, program: &str, icon: &str) -> String {
         }
     }
     format!(
-        "[Desktop Entry]\nType=Application\nName=Nuvio-rs\nComment=Browse and play media\n\
+        "[Desktop Entry]\nType=Application\nName=Nuvio RD\nComment=Browse and play media\n\
          Exec=\"{}\" %u\nTryExec={}\nIcon={}\nStartupWMClass={id}\nTerminal=false\n\
          Categories=AudioVideo;Video;Player;\n",
         string(&quoted),
@@ -103,7 +103,7 @@ mod tests {
             text.contains("\nTryExec=/a folder/100% $x/nuvio-gpui\n"),
             "{text}"
         );
-        assert!(text.contains("\nName=Nuvio-rs\n"));
+        assert!(text.contains("\nName=Nuvio RD\n"));
         let icon = text.lines().find_map(|line| line.strip_prefix("Icon=")).unwrap();
         assert_eq!(std::fs::read(icon).unwrap(), ICON);
         let written = std::fs::metadata(&file).unwrap().modified().unwrap();

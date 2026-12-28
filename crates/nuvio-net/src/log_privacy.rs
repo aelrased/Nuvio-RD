@@ -1,4 +1,4 @@
-//! What a log line may show. Testers post `nuvio-rs.log` in public, so the app's logger passes
+//! What a log line may show. Testers post `nuvio-rd.log` in public, so the app's logger passes
 //! every line through [`redact_line`] whatever module or library wrote it, and [`protect`] names
 //! the values only this user has (a Usenet server, a media server account), which no pattern can
 //! recognise in free text.

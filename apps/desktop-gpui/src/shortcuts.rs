@@ -471,9 +471,9 @@ impl Player {
             "f11" | "f" => self.embedded_fullscreen(window, cx),
             _ if self.commands.is_none() || self.output.error.is_some() => {}
             // These open their own panel over another one, and close it when it is open.
-            "`" => self.toggle_panel(Panel::Speed),
-            "s" => self.toggle_panel(Panel::Subtitles),
-            "a" => self.toggle_panel(Panel::Audio),
+            "`" => self.toggle_panel(Panel::Speed, cx),
+            "s" => self.toggle_panel(Panel::Subtitles, cx),
+            "a" => self.toggle_panel(Panel::Audio, cx),
             "e" if self.episodes_drawer_open() => self.clear_playback_panel(),
             "e" => self.show_playback_episodes(),
             "q" if self.sources_drawer_open() => self.clear_playback_panel(),
@@ -492,7 +492,7 @@ impl Player {
                     self.set_speed(player::SPEEDS[next], cx)
                 }
             }
-            "c" if self.has_playback_chapters() => self.toggle_panel(Panel::Chapters),
+            "c" if self.has_playback_chapters() => self.toggle_panel(Panel::Chapters, cx),
             // Modal key presses must not change playback position or volume.
             _ if self.panel.is_some() => {}
             "enter" if !self.on_control(window, cx) => {

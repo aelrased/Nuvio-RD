@@ -362,6 +362,12 @@ impl Player {
         } = ready;
         let navigation = crate::desktop::playback_navigation::Preferences::from(&prefs);
         let (interface, resize_mode) = (prefs.interface, prefs.resize_mode);
+        let picture = nuvio_player::visuals::PictureSettings {
+            enhancement: prefs.video_enhancement,
+            motion: prefs.motion_smoothing,
+            picture: prefs.picture,
+        }
+        .sanitized();
         let start = (cfg.initial_position_ms, cfg.initial_progress_fraction);
         let title = crate::desktop::party::title(&session, None, &cfg.source_url, &[]);
         let subtitles = data.play_subtitles(&cfg, Some((&session, &StreamItem::default())));
@@ -370,6 +376,7 @@ impl Player {
             .with_video_delay(data.db.clone(), data.profile, &session.video_id);
         self.open_config_with_tracks(cfg, session.title.clone(), tracks, resize_mode, cx);
         self.interface = interface;
+        self.picture = picture;
         self.app().playback_navigation.preferences = navigation;
         if self.commands.is_none() {
             return;

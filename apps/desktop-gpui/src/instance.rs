@@ -12,7 +12,7 @@ fn name(root: &Path) -> String {
     let folder = root.to_string_lossy().to_lowercase();
     let digest = Sha256::digest(folder.as_bytes());
     let id: String = digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect();
-    format!("NuvioGpui-{id}")
+    format!("NuvioRD-{id}")
 }
 
 /// Whether this start goes on. Call it on the thread that runs the app, before that. `woken` runs
@@ -205,7 +205,7 @@ mod imp {
             uCallbackMessage: TRAY,
             ..Default::default()
         };
-        for (to, from) in data.szTip.iter_mut().zip("Nuvio-rs".encode_utf16()) {
+        for (to, from) in data.szTip.iter_mut().zip("Nuvio RD".encode_utf16()) {
             *to = from;
         }
         // SAFETY: a shared icon, which is not to be freed, and data that lives across the call.
@@ -376,7 +376,7 @@ mod imp {
         };
         *SOCKET.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(socket);
         let _ = std::thread::Builder::new()
-            .name("nuvio-second-start".into())
+            .name("nuvio-rd-second-start".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -421,6 +421,6 @@ mod tests {
         let name = |path: &str| name(Path::new(path));
         assert_eq!(name("/a/Nuvio"), name("/a/nuvio"));
         assert_ne!(name("/a/Nuvio"), name("/b/Nuvio"));
-        assert!(name("/a").starts_with("NuvioGpui-") && name("/a").len() == 26);
+        assert!(name("/a").starts_with("NuvioRD-") && name("/a").len() == 24);
     }
 }

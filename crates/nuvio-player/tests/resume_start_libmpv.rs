@@ -36,7 +36,7 @@ fn long_gop_clip() -> Option<PathBuf> {
 }
 
 fn generate_long_gop_clip() -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join("nuvio-rs-resume-start");
+    let dir = std::env::temp_dir().join("nuvio-rd-resume-start");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join("long-gop-v1.mp4");
     if path.exists() {

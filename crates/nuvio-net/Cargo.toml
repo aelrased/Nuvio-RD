@@ -13,9 +13,11 @@ nuvio-core.workspace = true
 image.workspace = true
 regex.workspace = true
 reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 log.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util"] }
+tokio = { workspace = true, features = ["fs", "io-util", "net", "macros"] }
 
 [dev-dependencies]
 tokio.workspace = true

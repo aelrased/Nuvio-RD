@@ -493,6 +493,12 @@ impl Player {
                 let navigation = playback_navigation::Preferences::from(&prefs);
                 let resize_mode = prefs.resize_mode;
                 let interface = prefs.interface;
+                let picture = nuvio_player::visuals::PictureSettings {
+                    enhancement: prefs.video_enhancement,
+                    motion: prefs.motion_smoothing,
+                    picture: prefs.picture,
+                }
+                .sanitized();
                 let start = position.unwrap_or(resume.position_ms.unwrap_or_default());
                 let fraction = resume.progress_fraction.filter(|_| position.is_none());
                 let mut config = nuvio_core::PlayerInitConfig {
@@ -531,6 +537,7 @@ impl Player {
                     return;
                 }
                 v.interface = interface;
+                v.picture = picture;
                 v.app().playback_navigation.preferences = navigation;
                 if v.commands.is_some() {
                     v.find_segments(&s, start, fraction, cx);

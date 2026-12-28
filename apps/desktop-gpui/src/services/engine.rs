@@ -93,7 +93,11 @@ impl EngineAccess {
         // libmpv decrypts what it opens by its address (ClearKey), and nothing else.
         network_source(row).is_some()
             || row.behavior_hints.clear_keys.is_none()
-                && (self.can_torrent(row) || self.usenet.can_play(row) || self.servers.can_play(row))
+                && (self.can_torrent(row)
+                    || self.usenet.can_play(row)
+                    || self.servers.can_play(row)
+                    || (self.usenet.installed()
+                        && nuvio_engines::usenet::easynews::is_easynews_row(row)))
     }
 }
 
@@ -161,6 +165,19 @@ impl Data {
                     .collect(),
                 torrent: None,
                 usenet: None,
+                server: None,
+                link,
+            });
+        }
+        if nuvio_engines::usenet::easynews::is_easynews_row(row) {
+            let mut lease = self.prepare_easynews(row, season, episode).await?;
+            let link = lease.kept.take();
+            return Ok(Prepared {
+                url: lease.url.clone(),
+                file: None,
+                headers: vec![],
+                torrent: None,
+                usenet: Some(lease),
                 server: None,
                 link,
             });

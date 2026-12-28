@@ -45,6 +45,9 @@ impl PlaybackPreferences {
         config.decoder_priority = self.decoder_priority;
         config.nvidia_rtx_super_resolution = self.rtx_super_resolution;
         config.nvidia_rtx_hdr = self.rtx_hdr;
+        config.video_enhancement = self.video_enhancement;
+        config.motion_smoothing = self.motion_smoothing;
+        config.picture = self.picture;
     }
 }
 
@@ -55,6 +58,10 @@ pub struct PlaybackPreferences {
     /// NVIDIA's own sharpening and HDR, where libmpv draws with Direct3D itself.
     pub rtx_super_resolution: bool,
     pub rtx_hdr: bool,
+    /// Image enhancement level, motion interpolation and picture fine-tuning.
+    pub video_enhancement: nuvio_core::picture::Enhancement,
+    pub motion_smoothing: nuvio_core::picture::Motion,
+    pub picture: nuvio_core::picture::Picture,
     pub resize_mode: nuvio_core::ResizeMode,
     pub primary_audio: String,
     pub secondary_audio: Option<String>,
@@ -145,6 +152,9 @@ pub(crate) const AUTO_SKIP_CREDITS: &str = "auto_skip_movie_credits";
 pub(crate) const DECODER: &str = "decoder_priority";
 pub(crate) const RTX_SUPER_RESOLUTION: &str = "nvidia_rtx_super_resolution_enabled";
 pub(crate) const RTX_HDR: &str = "nvidia_rtx_hdr_enabled";
+pub(crate) const VIDEO_ENHANCEMENT: &str = "video_enhancement";
+pub(crate) const MOTION_SMOOTHING: &str = "motion_smoothing";
+pub(crate) const VIDEO_PICTURE: &str = "video_picture";
 pub(crate) const CHAPTERS: &str = "android_exo_chapters_enabled";
 pub(crate) const STILL_WATCHING: &str = "still_watching_enabled";
 pub(crate) const STILL_WATCHING_THRESHOLD: &str = "still_watching_episode_threshold";
@@ -329,6 +339,21 @@ impl Data {
                 .unwrap_or_default(),
             rtx_super_resolution: flag(RTX_SUPER_RESOLUTION, false)?,
             rtx_hdr: flag(RTX_HDR, false)?,
+            video_enhancement: self
+                .preference(VIDEO_ENHANCEMENT)?
+                .as_deref()
+                .map(nuvio_core::picture::Enhancement::from_name)
+                .unwrap_or_default(),
+            motion_smoothing: self
+                .preference(MOTION_SMOOTHING)?
+                .as_deref()
+                .map(nuvio_core::picture::Motion::from_name)
+                .unwrap_or_default(),
+            picture: self
+                .preference(VIDEO_PICTURE)?
+                .and_then(|raw| serde_json::from_str::<nuvio_core::picture::Picture>(&raw).ok())
+                .unwrap_or_default()
+                .sanitized(),
             resize_mode: self
                 .preference("resize_mode")?
                 .as_deref()

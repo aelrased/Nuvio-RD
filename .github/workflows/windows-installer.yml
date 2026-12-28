@@ -89,7 +89,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
           $program = Join-Path $env:RUNNER_TEMP 'program'
           $null = New-Item -ItemType Directory -Path $program
-          Copy-Item -LiteralPath $built -Destination (Join-Path $program 'Nuvio-rs.exe')
+          Copy-Item -LiteralPath $built -Destination (Join-Path $program 'Nuvio RD.exe')
       # What each crate took. It says where a cache of compiled crates would help, and how much.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -108,7 +108,7 @@ jobs:
             $bytes = [IO.File]::ReadAllBytes((Join-Path $dirs[0] $n))
             if ($bytes.Length -lt 32 -or [Text.Encoding]::ASCII.GetString($bytes,0,4) -ne 'DXBC') { throw "Invalid shader $n" }
           }
-          $bin = Join-Path $env:RUNNER_TEMP 'program\Nuvio-rs.exe'
+          $bin = Join-Path $env:RUNNER_TEMP 'program\Nuvio RD.exe'
           $sha = (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash
           ./tools/windows-console/verify-windows-subsystem.ps1 -ProductionMain apps/desktop-gpui/src/main.rs -ProductionExecutable $bin -ExpectedExecutableSha256 $sha
           "NUVIO_EXE_SHA=$sha" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
@@ -117,7 +117,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-x64-executable-${{ inputs.account && 'account' || 'local' }}-${{ inputs.profile }}-${{ github.sha }}
-          path: ${{ runner.temp }}/program/Nuvio-rs.exe
+          path: ${{ runner.temp }}/program/Nuvio RD.exe
           if-no-files-found: error
           retention-days: 7
       - name: Package
@@ -128,7 +128,7 @@ jobs:
           $runtime = Join-Path $env:RUNNER_TEMP 'runtime'
           $speech = Get-ChildItem (Join-Path $runtime 'audiosync-runtime') -File | ForEach-Object { '--speech-runtime'; $_.FullName }
           python -B "$env:PACKAGER/package.py" windows `
-            --binary (Join-Path $env:RUNNER_TEMP 'program\Nuvio-rs.exe') `
+            --binary (Join-Path $env:RUNNER_TEMP 'program\Nuvio RD.exe') `
             --runtime (Join-Path $runtime 'libmpv-2.dll') --runtime-license "$env:PACKAGER/windows-runtime-notices.txt" `
             --engine (Join-Path $runtime 'binaries\nuvio_engine.dll') --engine (Join-Path $runtime 'binaries\nuvio-usenet.exe') `
             @speech --licenses (Join-Path $runtime 'licenses') `
@@ -154,7 +154,7 @@ jobs:
         timeout-minutes: 5
         run: |
           ./tools/platform-gui/verify-windows-visible-client.ps1 -SelfTest
-          $bin = Join-Path $env:RUNNER_TEMP 'program\Nuvio-rs.exe'
+          $bin = Join-Path $env:RUNNER_TEMP 'program\Nuvio RD.exe'
           ./tools/platform-gui/verify-windows-visible-client.ps1 -Executable $bin -ExpectedSha256 $env:NUVIO_EXE_SHA
       - name: Prepare optional bounded client-only offline OCR observer from Windows SDK
         if: inputs.verify && inputs.account

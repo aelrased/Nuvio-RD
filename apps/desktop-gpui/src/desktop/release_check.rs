@@ -12,7 +12,7 @@ fn release_page(config: Option<&str>) -> Option<&str> {
 
 const MAX_RESPONSE: usize = 512 * 1024;
 const REQUEST_TIME: std::time::Duration = std::time::Duration::from_secs(8);
-const REQUEST_FAILED: &str = "Could not read the Nuvio-rs beta releases.";
+const REQUEST_FAILED: &str = "Could not read the Nuvio RD beta releases.";
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct BetaVersion(u32, u32, u32, u32);
@@ -53,15 +53,15 @@ impl std::fmt::Display for BetaVersion {
 
 fn platform_installers(os: &str, arch: &str, version: BetaVersion) -> Vec<String> {
     match (os, arch) {
-        ("linux", "x86_64") => vec![format!("nuvio-rs_{version}_amd64.deb")],
-        ("linux", "aarch64") => vec![format!("nuvio-rs_{version}_arm64.deb")],
-        ("windows", "x86_64") => vec![format!("Nuvio-rs-{version}-x64-Setup.exe")],
-        ("windows", "aarch64") => vec![format!("Nuvio-rs-{version}-arm64-Setup.exe")],
+        ("linux", "x86_64") => vec![format!("nuvio-rd_{version}_amd64.deb")],
+        ("linux", "aarch64") => vec![format!("nuvio-rd_{version}_arm64.deb")],
+        ("windows", "x86_64") => vec![format!("Nuvio RD-{version}-x64-Setup.exe")],
+        ("windows", "aarch64") => vec![format!("Nuvio RD-{version}-arm64-Setup.exe")],
         ("macos", "x86_64" | "aarch64") => {
             let arch = if arch == "aarch64" { "arm64" } else { arch };
             vec![
-                format!("Nuvio-rs-{version}-{arch}.dmg"),
-                format!("Nuvio-rs-{version}-universal.dmg"),
+                format!("Nuvio RD-{version}-{arch}.dmg"),
+                format!("Nuvio RD-{version}-universal.dmg"),
             ]
         }
         _ => Vec::new(),
@@ -132,7 +132,7 @@ async fn read_release_status(
                 ("Accept".into(), "application/vnd.github+json".into()),
                 (
                     "User-Agent".into(),
-                    concat!("Nuvio-rs/", env!("CARGO_PKG_VERSION")).into(),
+                    concat!("Nuvio RD/", env!("CARGO_PKG_VERSION")).into(),
                 ),
                 ("X-GitHub-Api-Version".into(), "2022-11-28".into()),
             ],
@@ -155,7 +155,7 @@ async fn check(page: &str) -> Result<Status> {
     let url = url::Url::parse(endpoint).map_err(|_| REQUEST_FAILED)?;
     guard.check_url(&url).map_err(|_| REQUEST_FAILED)?;
     let current =
-        BetaVersion::installed(env!("CARGO_PKG_VERSION")).ok_or("Unrecognized Nuvio-rs build version.")?;
+        BetaVersion::installed(env!("CARGO_PKG_VERSION")).ok_or("Unrecognized Nuvio RD build version.")?;
     let http = nuvio_net::HttpClient::guarded_no_redirect(
         nuvio_net::NetConfig {
             timeout: REQUEST_TIME,
@@ -184,18 +184,18 @@ pub(super) fn rows(a: &Desktop, cx: &Context<Player>) -> Option<Div> {
         }
         v.job(check(page), cx, |v, status, _| {
             v.app().notice = Some(match status {
-                Status::Available(version) => format!("Nuvio-rs {version} is listed for this platform. Check the publisher and platform signature before installing."),
-                Status::Current(version) => format!("No newer Nuvio-rs beta was found. The latest for this platform is {version}."),
-                Status::NoCandidate => "No Nuvio-rs beta package for this platform was found among the recent releases.".into(),
+                Status::Available(version) => format!("Nuvio RD {version} is listed for this platform. Check the publisher and platform signature before installing."),
+                Status::Current(version) => format!("No newer Nuvio RD beta was found. The latest for this platform is {version}."),
+                Status::NoCandidate => "No Nuvio RD beta package for this platform was found among the recent releases.".into(),
             });
         });
     };
-    let about = "Checks GitHub for Nuvio-rs betas. You choose whether to download and install them.";
+    let about = "Checks GitHub for Nuvio RD betas. You choose whether to download and install them.";
     let rows = vec![
         Row::open("gpui-release-check", "Check for updates", about, check),
         Row::open(
             "gpui-release-notes",
-            "Open Nuvio-rs releases",
+            "Open Nuvio RD releases",
             "",
             move |_, cx| cx.open_url(page),
         ),
@@ -259,12 +259,12 @@ mod tests {
                     {"name": "gpui-release.json", "size": 5, "state": "uploaded"}]
             })
         };
-        let mut invalid = release("v8.0.0-beta.1", "nuvio-rs_8.0.0-beta.1_amd64.deb");
+        let mut invalid = release("v8.0.0-beta.1", "nuvio-rd_8.0.0-beta.1_amd64.deb");
         let mut rows = vec![
-            release("v2.1.0-beta.10", "nuvio-rs_2.1.0-beta.10_amd64.deb"),
-            release("v2.1.0-beta.2", "nuvio-rs_2.1.0-beta.2_amd64.deb"),
-            release("v6.0.0-beta.1", "nuvio-rs_6.0.0-beta.1_arm64.deb"),
-            release("v5.0.0", "nuvio-rs_5.0.0_amd64.deb"),
+            release("v2.1.0-beta.10", "nuvio-rd_2.1.0-beta.10_amd64.deb"),
+            release("v2.1.0-beta.2", "nuvio-rd_2.1.0-beta.2_amd64.deb"),
+            release("v6.0.0-beta.1", "nuvio-rd_6.0.0-beta.1_arm64.deb"),
+            release("v5.0.0", "nuvio-rd_5.0.0_amd64.deb"),
             release("v7.0.0-beta.1", "nuvio-gpui_7.0.0-beta.1_amd64.deb"),
         ];
         for (path, value) in [
@@ -294,7 +294,7 @@ mod tests {
             compare_releases(&body, latest, "macos", "aarch64").unwrap(),
             Status::NoCandidate
         );
-        let win = release("v2.1.0-beta.10", "Nuvio-rs-2.1.0-beta.10-x64-Setup.exe");
+        let win = release("v2.1.0-beta.10", "Nuvio RD-2.1.0-beta.10-x64-Setup.exe");
         let body = serde_json::to_string(&[win]).unwrap();
         assert_eq!(
             compare_releases(&body, latest, "windows", "x86_64").unwrap(),
@@ -345,12 +345,12 @@ mod tests {
                     }
                     let lower = line.to_ascii_lowercase();
                     assert!(!lower.starts_with("authorization:") && !lower.starts_with("cookie:"));
-                    intended |= lower.starts_with("user-agent: nuvio-rs/");
+                    intended |= lower.starts_with("user-agent: nuvio-rd/");
                 }
                 assert!(intended);
                 match i {
                     0 => {
-                        let body = r#"[{"tag_name":"v1.4.0-beta.2","draft":false,"prerelease":true,"assets":[{"name":"Nuvio-rs-1.4.0-beta.2-universal.dmg","size":10,"state":"uploaded"},{"name":"gpui-release.json","size":20,"state":"uploaded"}]}]"#;
+                        let body = r#"[{"tag_name":"v1.4.0-beta.2","draft":false,"prerelease":true,"assets":[{"name":"Nuvio RD-1.4.0-beta.2-universal.dmg","size":10,"state":"uploaded"},{"name":"gpui-release.json","size":20,"state":"uploaded"}]}]"#;
                         write!(
                             socket,
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

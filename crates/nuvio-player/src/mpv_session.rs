@@ -45,7 +45,7 @@ const OBSERVED_PROPERTIES: [&str; 6] = [
 pub struct MpvOptionsProfile {
     /// The GPU shares memory with the CPU (iGPU): use mpv's `fast` profile.
     pub unified_memory_gpu: bool,
-    /// Directory for `gpu-shader-cache-dir` (inside the isolated `Nuvio-rs` cache).
+    /// Directory for `gpu-shader-cache-dir` (inside the isolated `Nuvio RD` cache).
     pub shader_cache_dir: Option<String>,
     /// D3D11 is available (Windows): required for RTX Video filters.
     pub d3d11_available: bool,
@@ -115,6 +115,14 @@ pub fn build_mpv_options(cfg: &PlayerInitConfig, profile: &MpvOptionsProfile) ->
     options.push(("stream-lavf-o", STREAM_LAVF_OPTIONS.into()));
     if let Some(dir) = profile.shader_cache_dir.as_ref().filter(|dir| !dir.is_empty()) {
         options.push(("gpu-shader-cache-dir", dir.clone()));
+    }
+    for (name, value) in cfg.motion_smoothing.properties() {
+        options.push((name, value.into()));
+    }
+    if cfg.motion_smoothing != nuvio_core::picture::Motion::Off && profile.d3d11_available {
+        // Motion interpolation needs a presentation that waits for the monitor; the D3D11 flip
+        // model does not (NuvioAstra's measurement). Only used when motion is on.
+        options.push(("d3d11-flip", "no".into()));
     }
     if !cfg.header_lines.is_empty() {
         options.push(("http-header-fields", escape_header_lines(&cfg.header_lines)));
@@ -945,6 +953,11 @@ impl MpvSession {
             .unwrap_or_else(|| fallback.to_string())
     }
 
+    /// The current value of a string property, when libmpv knows it.
+    pub fn property_string(&self, name: &str) -> Option<String> {
+        self.with(|handle| handle.get_string(name)).flatten()
+    }
+
     pub fn set_string(&self, name: &str, value: &str) {
         self.with(|handle| handle.set_property_string(name, value));
     }
@@ -1217,6 +1230,21 @@ impl MpvSession {
 
     /// `loadfile` for a player that opened without a source, at `start_ms` or else at
     /// `start_fraction` of the duration.
+    /// Replaces the playing file with `url` in the same mpv handle (Live TV preview switching).
+    /// Unlike the initial `loadfile`, an explicit `replace` flag is required when a playlist is
+    /// already active.
+    pub fn replace_source(&self, url: &str) -> Result<(), PlayerError> {
+        if !is_allowed_player_source_in(url, &self.trusted_unc_roots) {
+            log::warn!("mpv source refused: not http(s) or a local path");
+            return Err(PlayerError::Unsupported(
+                "refused player source: not http(s) or a local path".into(),
+            ));
+        }
+        *lock(&self.played) = PlayedPosition::starting_at(0);
+        self.with(|handle| handle.check("mpv loadfile", handle.command(&["loadfile", url, "replace", "-1"])))
+            .unwrap_or(Err(PlayerError::Disposed))
+    }
+
     pub fn load_source(&self, url: &str, start_ms: i64, start_fraction: Option<f32>) {
         if !is_allowed_player_source_in(url, &self.trusted_unc_roots) {
             log::warn!("mpv source refused: not http(s) or a local path");

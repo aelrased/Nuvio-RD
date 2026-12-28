@@ -244,6 +244,23 @@ impl Usenet<'_> {
             current: take("current"),
         })
     }
+    /// Opens a release built outside the built-in search cache (the Easynews rows): its NZB
+    /// address and servers are already in the stream, as the engine receives them.
+    pub async fn open_release(
+        &self,
+        release: StreamItem,
+        (season, episode): (Option<i32>, Option<i32>),
+    ) -> Result<Opened, OpenFailure> {
+        let api = self.0.api.clone();
+        let opened = platform::prepare_with_fallback(api, release, &[], season, episode, |_, _| {}).await?;
+        let mut opened = serde_json::to_value(&opened).unwrap_or_default();
+        let mut take = |field: &str| serde_json::from_value(opened[field].take()).unwrap_or_default();
+        Ok(Opened {
+            prepared: take("prepared"),
+            current: take("current"),
+        })
+    }
+
     /// What Reuse Last Link keeps of a listed release: its address without the key of its indexer.
     pub fn kept(&self, listed: StreamItem) -> Option<CachedStreamLink> {
         let target = crate::stream_auto_play::LinkCacheTarget::default();

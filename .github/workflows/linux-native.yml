@@ -75,16 +75,16 @@ jobs:
             test "${#debs[@]}" -eq 1
             deb="${debs[0]}"
             test "$(dpkg-deb -f "$deb" Architecture)" = amd64
-            test "$(dpkg-deb -f "$deb" Package)" = nuvio-rs
+            test "$(dpkg-deb -f "$deb" Package)" = nuvio-rd
             bash tools/package-native/smoke-linux.sh "$deb" "$bin"
             dpkg-deb -x "$deb" "$RUNNER_TEMP/deb-extracted"
-            smoke_bin="$RUNNER_TEMP/deb-extracted/usr/bin/nuvio-rs"
+            smoke_bin="$RUNNER_TEMP/deb-extracted/usr/bin/nuvio-rd"
             cmp "$bin" "$smoke_bin"
             mv "$deb" "$out/"
           fi
           if [[ "$OUTPUT" != deb ]]; then
-            install -m 755 "$bin" "$RUNNER_TEMP/nuvio-rs"
-            tar -C "$RUNNER_TEMP" -czf "$out/nuvio-rs-linux-amd64.tar.gz" nuvio-rs
+            install -m 755 "$bin" "$RUNNER_TEMP/nuvio-rd"
+            tar -C "$RUNNER_TEMP" -czf "$out/nuvio-rd-linux-amd64.tar.gz" nuvio-rd
           fi
           (cd "$out" && sha256sum ./* > SHA256SUMS)
           echo "SMOKE_BIN=$smoke_bin" >> "$GITHUB_ENV"

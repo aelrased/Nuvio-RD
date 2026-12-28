@@ -105,7 +105,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Item target/debug/nuvio-gpui.exe).VersionInfo
-          if ($version.ProductName -cne 'Nuvio-rs' -or $version.FileDescription -cne 'Nuvio-rs') {
+          if ($version.ProductName -cne 'Nuvio RD' -or $version.FileDescription -cne 'Nuvio RD') {
             throw 'Unexpected Windows product name or file description'
           }
       - name: Check the macOS app bundle
@@ -113,10 +113,10 @@ jobs:
         run: |
           out="$RUNNER_TEMP/bundle"
           python3 -B tools/package-native/package.py macos --binary target/debug/nuvio-gpui --bundle-only --output "$out"
-          app="$out/Nuvio-rs.app/Contents"
+          app="$out/Nuvio RD.app/Contents"
           plutil -lint "$app/Info.plist"
-          test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = Nuvio-rs
-          cmp target/debug/nuvio-gpui "$app/MacOS/Nuvio-rs"
+          test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = Nuvio RD
+          cmp target/debug/nuvio-gpui "$app/MacOS/Nuvio RD"
   quality:
     if: github.repository == 'haaihond/NuvioDesktop-rs' && (inputs.suite == 'quality' || inputs.suite == 'all')
     runs-on: ubuntu-24.04

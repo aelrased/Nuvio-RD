@@ -211,7 +211,7 @@ fn unc_segments(source: &str) -> Option<Vec<String>> {
 mod tests {
     use super::*;
 
-    const ROOT: &str = r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio-rs";
+    const ROOT: &str = r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio RD";
 
     fn roots() -> Vec<String> {
         vec![unc_root(ROOT).unwrap()]
@@ -222,48 +222,48 @@ mod tests {
     /// network share does.
     #[test]
     fn a_download_under_a_redirected_app_data_directory_is_allowed() {
-        let download = r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio-rs\downloads\Movie (2024).mkv";
-        let uri = "file://fileserver/profiles$/someone/AppData/Roaming/Nuvio-rs/downloads/Movie%20(2024).mkv";
+        let download = r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio RD\downloads\Movie (2024).mkv";
+        let uri = "file://fileserver/profiles$/someone/AppData/Roaming/Nuvio RD/downloads/Movie%20(2024).mkv";
         assert!(!is_allowed_player_source(download));
         assert!(!is_allowed_player_source(uri));
         assert!(!is_allowed_player_source_in(uri, &[]));
         for source in [
             download,
             uri,
-            r"\\FILESERVER\Profiles$\SOMEONE\appdata\roaming\nuvio-rs\downloads\x.mkv",
+            r"\\FILESERVER\Profiles$\SOMEONE\appdata\roaming\nuvio rd\downloads\x.mkv",
         ] {
             assert!(is_allowed_player_source_in(source, &roots()), "{source}");
         }
         assert_eq!(trusted_unc_path(uri, &roots()).as_deref(), Some(download));
         assert_eq!(
             trusted_unc_path(
-                "//fileserver/profiles$//someone/AppData/Roaming/Nuvio-rs/downloads/x.srt",
+                "//fileserver/profiles$//someone/AppData/Roaming/Nuvio RD/downloads/x.srt",
                 &roots()
             )
             .as_deref(),
-            Some(r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio-rs\downloads\x.srt")
+            Some(r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio RD\downloads\x.srt")
         );
         for source in [
             // The root itself, a sibling folder that shares its prefix, outside the root.
             ROOT,
-            r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio-rs-other\x.mkv",
+            r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio RD-other\x.mkv",
             r"\\fileserver\profiles$\someone\AppData\Roaming\Other\x.mkv",
-            r"\\fileserver\other$\someone\AppData\Roaming\Nuvio-rs\x.mkv",
-            r"\\attacker.example\profiles$\someone\AppData\Roaming\Nuvio-rs\x.mkv",
+            r"\\fileserver\other$\someone\AppData\Roaming\Nuvio RD\x.mkv",
+            r"\\attacker.example\profiles$\someone\AppData\Roaming\Nuvio RD\x.mkv",
             // `..` (raw or percent-encoded) and `.` segments.
-            r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio-rs\..\..\x.mkv",
-            "file://fileserver/profiles$/someone/AppData/Roaming/Nuvio-rs/%2E%2E/x.mkv",
-            r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio-rs\.\x.mkv",
+            r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio RD\..\..\x.mkv",
+            "file://fileserver/profiles$/someone/AppData/Roaming/Nuvio RD/%2E%2E/x.mkv",
+            r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio RD\.\x.mkv",
             // Device paths, userinfo, port, query, fragment, encoded authority, wildcards.
-            r"\\?\UNC\fileserver\profiles$\someone\AppData\Roaming\Nuvio-rs\x.mkv",
-            r"\\.\UNC\fileserver\profiles$\someone\AppData\Roaming\Nuvio-rs\x.mkv",
-            "file://user@fileserver/profiles$/someone/AppData/Roaming/Nuvio-rs/x.mkv",
-            "file://fileserver:445/profiles$/someone/AppData/Roaming/Nuvio-rs/x.mkv",
-            "file://fileserver/profiles$/someone/AppData/Roaming/Nuvio-rs/x.mkv?a=1",
-            "file://fileserver/profiles$/someone/AppData/Roaming/Nuvio-rs/x.mkv#t",
-            "file://%66ileserver/profiles$/someone/AppData/Roaming/Nuvio-rs/x.mkv",
-            r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio-rs\*.mkv",
-            "smb://fileserver/profiles$/someone/AppData/Roaming/Nuvio-rs/x.mkv",
+            r"\\?\UNC\fileserver\profiles$\someone\AppData\Roaming\Nuvio RD\x.mkv",
+            r"\\.\UNC\fileserver\profiles$\someone\AppData\Roaming\Nuvio RD\x.mkv",
+            "file://user@fileserver/profiles$/someone/AppData/Roaming/Nuvio RD/x.mkv",
+            "file://fileserver:445/profiles$/someone/AppData/Roaming/Nuvio RD/x.mkv",
+            "file://fileserver/profiles$/someone/AppData/Roaming/Nuvio RD/x.mkv?a=1",
+            "file://fileserver/profiles$/someone/AppData/Roaming/Nuvio RD/x.mkv#t",
+            "file://%66ileserver/profiles$/someone/AppData/Roaming/Nuvio RD/x.mkv",
+            r"\\fileserver\profiles$\someone\AppData\Roaming\Nuvio RD\*.mkv",
+            "smb://fileserver/profiles$/someone/AppData/Roaming/Nuvio RD/x.mkv",
         ] {
             assert!(!is_allowed_player_source_in(source, &roots()), "{source}");
         }
@@ -277,8 +277,8 @@ mod tests {
             Some(r"\\fileserver\profiles$\someone")
         );
         for path in [
-            r"C:\Users\someone\AppData\Roaming\Nuvio-rs",
-            "/home/someone/.config/nuvio-rs",
+            r"C:\Users\someone\AppData\Roaming\Nuvio RD",
+            "/home/someone/.config/nuvio-rd",
             r"\\?\UNC\fileserver\share",
             r"\\fileserver",
             "",

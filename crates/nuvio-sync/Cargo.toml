@@ -13,6 +13,7 @@ offscreen-fixtures = []
 
 [dependencies]
 nuvio-core.workspace = true
+nuvio-net.workspace = true
 nuvio-storage.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 serde.workspace = true

@@ -91,6 +91,13 @@ pub(super) fn category(category: Category, a: &Desktop, cx: &Context<Player>) ->
         ],
         Category::System => vec![
             opens(
+                network::ROUTE,
+                "settings_network_title",
+                "settings_network_subtitle",
+                cx,
+            )
+            .icon("material:dns"),
+            opens(
                 "Advanced",
                 "compose_settings_page_advanced",
                 "compose_settings_root_advanced_description",
@@ -345,6 +352,15 @@ pub(super) fn integrations(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             cx,
         ));
     }
+    rows.push(
+        opens(
+            easynews::ROUTE,
+            "settings_easynews_title",
+            "settings_easynews_subtitle",
+            cx,
+        )
+        .icon("material:dns"),
+    );
     p.child(section(
         say(cx, "settings_integrations_section_title"),
         rows,

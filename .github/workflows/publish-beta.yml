@@ -40,7 +40,7 @@ jobs:
         run: |
           bash .github/scripts/setup-linux.sh build
           dpkg-deb -x "$RUNNER_TEMP/installer.deb" "$RUNNER_TEMP/verify"
-          bash .github/scripts/linux-smoke.sh wayland "$RUNNER_TEMP/verify/usr/bin/nuvio-rs" account
+          bash .github/scripts/linux-smoke.sh wayland "$RUNNER_TEMP/verify/usr/bin/nuvio-rd" account
 
   publish:
     needs: verify-linux

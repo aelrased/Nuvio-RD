@@ -2,7 +2,7 @@
   <img src="apps/desktop-gpui/assets/app_icons/app_icon_original_transparent.png" width="86" alt="Nuvio logo">
 </p>
 
-# Nuvio-rs
+# Nuvio RD
 
 A native desktop client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop), built with Rust, [GPUI](https://www.gpui.rs/) and libmpv. Play a local file, browse catalogs from your add-ons or media server, and resume watching from your profile.
 
@@ -27,9 +27,9 @@ Open [Releases](https://github.com/haaihond/NuvioDesktop-rs/releases) and choose
 
 | Platform | Download | Installation |
 | --- | --- | --- |
-| Windows x64 | `Nuvio-rs-…-x64-Setup.exe` | Run the installer. It includes the playback runtime. |
-| Debian or Ubuntu x64 | `nuvio-rs_…_amd64.deb` | Install the local file with APT to include system dependencies. |
-| macOS Apple Silicon | `Nuvio-rs-…-arm64.dmg` | Install mpv with Homebrew, open the disk image and drag Nuvio-rs into Applications. The app is unnotarized. |
+| Windows x64 | `Nuvio RD-…-x64-Setup.exe` | Run the installer. It includes the playback runtime. |
+| Debian or Ubuntu x64 | `nuvio-rd_…_amd64.deb` | Install the local file with APT to include system dependencies. |
+| macOS Apple Silicon | `Nuvio RD-…-arm64.dmg` | Install mpv with Homebrew, open the disk image and drag Nuvio RD into Applications. The app is unnotarized. |
 
 ## Install from source
 

@@ -10,6 +10,7 @@
 
 pub mod app_language;
 pub mod db;
+pub mod dns_prefs;
 pub mod legacy;
 pub mod library_sync;
 pub mod properties;

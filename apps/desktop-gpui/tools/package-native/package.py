@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a local installer from explicit Nuvio-rs artifacts; never build or publish."""
+"""Build a local installer from explicit Nuvio RD artifacts; never build or publish."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -17,7 +17,7 @@ ICONS = ROOT / "apps/desktop-gpui/assets/icons"
 VERSION = tomllib.loads((ROOT / "apps/desktop-gpui/Cargo.toml").read_text())["package"]["version"]
 APP = "io.github.haaihond.NuvioRs"
 SCHEME = "nuvio-gpui"
-NAME = "Nuvio-rs"
+NAME = "Nuvio RD"
 
 
 def run(*args, **kwargs):
@@ -85,30 +85,30 @@ def linux(a, stage, target):
         raise ValueError(f"Unmapped linked libraries: {', '.join(sorted(unknown))}")
     deps = {f"libc6 (>= {version})", "libmpv2", "libvulkan1", "libfontconfig1"}
     deps.update(shared[n] for n in sonames if shared[n])
-    put(binary, stage / "usr/bin/nuvio-rs", 0o755)
+    put(binary, stage / "usr/bin/nuvio-rd", 0o755)
     put(ICONS / "icon.png", stage / f"usr/share/icons/hicolor/512x512/apps/{APP}.png")
-    put(ROOT / "LICENSE", stage / "usr/share/doc/nuvio-rs/copyright")
+    put(ROOT / "LICENSE", stage / "usr/share/doc/nuvio-rd/copyright")
     desktop = (
         f"[Desktop Entry]\nType=Application\nName={NAME}\nComment=Browse and play media\n"
-        f"Exec=nuvio-rs %f\nIcon={APP}\nTerminal=false\n"
+        f"Exec=nuvio-rd %f\nIcon={APP}\nTerminal=false\n"
         "Categories=AudioVideo;Video;Player;\nMimeType=video/mp4;video/x-matroska;video/webm;\n"
     )
     write(stage / f"usr/share/applications/{APP}.desktop", desktop)
     if a.enable_protocol:
         write(stage / f"usr/share/applications/{APP}.url.desktop", (
             f"[Desktop Entry]\nType=Application\nName={NAME} (link handler)\n"
-            f"Exec=nuvio-rs --open-uri %u\nIcon={APP}\nNoDisplay=true\nTerminal=false\n"
+            f"Exec=nuvio-rd --open-uri %u\nIcon={APP}\nNoDisplay=true\nTerminal=false\n"
             f"MimeType=x-scheme-handler/{SCHEME};\n"
         ))
     size = sum(path.stat().st_size for path in stage.rglob("*") if path.is_file())
     write(stage / "DEBIAN/control", (
-        f"Package: nuvio-rs\nVersion: {VERSION}\nSection: video\nPriority: optional\n"
+        f"Package: nuvio-rd\nVersion: {VERSION}\nSection: video\nPriority: optional\n"
         f"Architecture: {arch}\nMaintainer: {a.maintainer}\nInstalled-Size: {(size + 1023) // 1024}\n"
         f"Depends: {', '.join(sorted(deps))}\nRecommends: mesa-vulkan-drivers\n"
-        "Description: Nuvio-rs native desktop frontend\n"
+        "Description: Nuvio RD native desktop frontend\n"
         " Browse your library and play media with the native Rust desktop client.\n"
     ))
-    dest = target / f"nuvio-rs_{VERSION}_{arch}.deb"
+    dest = target / f"nuvio-rd_{VERSION}_{arch}.deb"
     for entry in sorted((stage / "usr/share/applications").glob("*.desktop")):
         run("desktop-file-validate", entry)
     # The private build directory may inherit umask 077. Package directories must
@@ -337,9 +337,9 @@ def windows_payload_script(payload):
 
 def windows_quit_first(label):
     """A running program keeps its file, also when it only waits next to the clock."""
-    return f"""  IfFileExists "$INSTDIR\\Nuvio-rs.exe" 0 {label}_closed
+    return f"""  IfFileExists "$INSTDIR\\Nuvio RD.exe" 0 {label}_closed
   ClearErrors
-  FileOpen $1 "$INSTDIR\\Nuvio-rs.exe" a
+  FileOpen $1 "$INSTDIR\\Nuvio RD.exe" a
   IfErrors 0 {label}_free
   MessageBox MB_ICONSTOP "{NAME} is running. Quit it first, also from its icon next to the clock." /SD IDOK
   SetErrorLevel 3
@@ -368,7 +368,7 @@ def windows(a, stage, target):
     validate_windows_imports([binary], runtime)
     validate_windows_imports(engines.values(), {})
     validate_windows_imports([], speech)
-    payload = {"Nuvio-rs.exe": binary, "LICENSE.txt": ROOT / "LICENSE", "icon.ico": ICONS / "icon.ico"}
+    payload = {"Nuvio RD.exe": binary, "LICENSE.txt": ROOT / "LICENSE", "icon.ico": ICONS / "icon.ico"}
     payload.update(sorted(runtime.items()))
     payload["RuntimeNotices.txt"] = notices
     payload.update((f"binaries/{name}", src) for name, src in sorted(engines.items()))
@@ -380,14 +380,14 @@ def windows(a, stage, target):
     installs, removals = windows_payload_script(payload)
     size = sum(src.stat().st_size for src in payload.values()) // 1024
     runs = {"x64": "${RunningX64}", "arm64": "${IsNativeARM64}"}[arch]
-    command = r'$\"$INSTDIR\Nuvio-rs.exe$\" --open-uri $\"%1$\"'
+    command = r'$\"$INSTDIR\Nuvio RD.exe$\" --open-uri $\"%1$\"'
     sep = chr(92)
     uninstall_key = sep.join(("Software", "Microsoft", "Windows", "CurrentVersion", "Uninstall", APP))
     quote = '$' + sep + '"'
     uninstall_cmd = quote + '$INSTDIR' + sep + 'Uninstall.exe' + quote
     protocol = "" if not a.enable_protocol else f"""
 Section /o "Handle {SCHEME} links" Protocol
-  WriteRegStr HKCU "Software\\Classes\\{SCHEME}" "" "URL:Nuvio-rs"
+  WriteRegStr HKCU "Software\\Classes\\{SCHEME}" "" "URL:Nuvio RD"
   WriteRegStr HKCU "Software\\Classes\\{SCHEME}" "URL Protocol" ""
   WriteRegStr HKCU "Software\\Classes\\{SCHEME}\\DefaultIcon" "" "$INSTDIR\\icon.ico"
   WriteRegStr HKCU "Software\\Classes\\{SCHEME}\\shell\\open\\command" "" "{command}"
@@ -407,17 +407,17 @@ ManifestDPIAware true
 !include x64.nsh
 !include WinVer.nsh
 Name "{NAME}"
-OutFile "Nuvio-rs-Setup.exe"
+OutFile "Nuvio RD-Setup.exe"
 BrandingText "{NAME} {VERSION}"
 RequestExecutionLevel user
-InstallDir "$LOCALAPPDATA\\Programs\\Nuvio-rs"
+InstallDir "$LOCALAPPDATA\\Programs\\Nuvio RD"
 InstallDirRegKey HKCU "{uninstall_key}" "InstallLocation"
 !define MUI_ICON "icon.ico"
 !define MUI_UNICON "icon.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "side.bmp"
 !insertmacro MUI_PAGE_DIRECTORY
 {choices}!insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\\Nuvio-rs.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\\Nuvio RD.exe"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -458,7 +458,7 @@ fresh:
   WriteRegDWORD HKCU "{uninstall_key}" "EstimatedSize" {size}
   WriteRegDWORD HKCU "{uninstall_key}" "NoModify" 1
   WriteRegDWORD HKCU "{uninstall_key}" "NoRepair" 1
-  CreateShortcut "$SMPROGRAMS\\Nuvio-rs.lnk" "$INSTDIR\\Nuvio-rs.exe" "" "$INSTDIR\\icon.ico"
+  CreateShortcut "$SMPROGRAMS\\Nuvio RD.lnk" "$INSTDIR\\Nuvio RD.exe" "" "$INSTDIR\\icon.ico"
 SectionEnd
 {protocol}
 Section "Uninstall"
@@ -467,7 +467,7 @@ Section "Uninstall"
   ReadRegStr $0 HKCU "{uninstall_key}" "InstallLocation"
   StrCmp $0 "$INSTDIR" 0 +3
   DeleteRegKey HKCU "{uninstall_key}"
-  Delete "$SMPROGRAMS\\Nuvio-rs.lnk"
+  Delete "$SMPROGRAMS\\Nuvio RD.lnk"
 {removals}
   Delete "$INSTDIR\\Uninstall.exe"
   RMDir "$INSTDIR"
@@ -476,8 +476,8 @@ SectionEnd
     (stage / "side.bmp").write_bytes(plain_bitmap(164, 314, 0x0D0D0D))
     write(stage / "installer.nsi", script)
     run(a.makensis, "installer.nsi", cwd=stage)
-    dest = target / f"Nuvio-rs-{VERSION}-{arch}-Setup.exe"
-    put(stage / "Nuvio-rs-Setup.exe", dest, 0o755)
+    dest = target / f"Nuvio RD-{VERSION}-{arch}-Setup.exe"
+    put(stage / "Nuvio RD-Setup.exe", dest, 0o755)
     return dest
 
 
@@ -511,8 +511,8 @@ def mac(a, stage, target):
         raise ValueError("Expected macOS x86_64, arm64, or universal Mach-O.")
     bundle = stage / f"{NAME}.app"
     contents = bundle / "Contents"
-    put(binary, contents / "MacOS/Nuvio-rs", 0o755)
-    put(ICONS / "icon.icns", contents / "Resources/Nuvio-rs.icns")
+    put(binary, contents / "MacOS/Nuvio RD", 0o755)
+    put(ICONS / "icon.icns", contents / "Resources/Nuvio RD.icns")
     put(ROOT / "LICENSE", contents / "Resources/LICENSE.txt")
     # Runtime filenames are explicitly enumerated and adjacent to the program for its loader.
     names = set()
@@ -535,7 +535,7 @@ def mac(a, stage, target):
     build = base + ("b" + beta if beta else "")
     info = {
         "CFBundleIdentifier": APP, "CFBundleName": NAME, "CFBundleDisplayName": NAME,
-        "CFBundleExecutable": "Nuvio-rs", "CFBundleIconFile": "Nuvio-rs",
+        "CFBundleExecutable": "Nuvio RD", "CFBundleIconFile": "Nuvio RD",
         "CFBundlePackageType": "APPL", "CFBundleShortVersionString": base,
         "CFBundleVersion": build, "NSHighResolutionCapable": True,
     }
@@ -546,14 +546,14 @@ def mac(a, stage, target):
             "CFBundleURLSchemes": [SCHEME],
         }]
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
-    exe_rpaths = validate_macho_links(contents / "MacOS/Nuvio-rs", names)
+    exe_rpaths = validate_macho_links(contents / "MacOS/Nuvio RD", names)
     for lib in sorted(names):
         validate_macho_links(contents / "MacOS" / lib, names, exe_rpaths, dylib=True)
     if a.bundle_only:
         dest = target / bundle.name
         shutil.copytree(bundle, dest)
         return dest
-    dest = target / f"Nuvio-rs-{VERSION}-{'universal' if len(arches)>1 else arches[0]}.dmg"
+    dest = target / f"Nuvio RD-{VERSION}-{'universal' if len(arches)>1 else arches[0]}.dmg"
     run("hdiutil", "create", "-volname", NAME, "-srcfolder", stage, "-format", "UDZO", dest)
     return dest
 
@@ -564,7 +564,7 @@ def main():
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path,
                         help="New directory for package output; must not already exist.")
-    parser.add_argument("--maintainer", default="Local Nuvio-rs Build <local@invalid.example>")
+    parser.add_argument("--maintainer", default="Local Nuvio RD Build <local@invalid.example>")
     parser.add_argument("--runtime", action="append", type=Path, default=[])
     parser.add_argument("--runtime-license", type=Path)
     parser.add_argument("--engine", action="append", type=Path, default=[],

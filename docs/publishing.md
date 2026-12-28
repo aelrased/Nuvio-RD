@@ -1,4 +1,4 @@
-# Publish a Nuvio-rs beta
+# Publish a Nuvio RD beta
 
 The [publisher](../.github/workflows/publish-beta.yml) attaches the actual EXE, DEB and DMG to an existing GitHub prerelease draft. GitHub Actions wraps the intermediate artifacts in ZIP files. Users download the installers directly from the release.
 

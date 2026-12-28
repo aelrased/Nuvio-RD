@@ -109,6 +109,7 @@ impl Backend {
             .redirect(Policy::none())
             .timeout(Duration::from_secs(60))
             .user_agent(nuvio_core::app_user_agent::app_user_agent())
+            .dns_resolver(nuvio_net::doh::resolver())
             .build()
             .map_err(|_| AuthError::Configuration)?;
         Ok(Self {

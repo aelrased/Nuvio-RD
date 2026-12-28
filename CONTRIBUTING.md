@@ -1,4 +1,4 @@
-# Contributing to Nuvio-rs
+# Contributing to Nuvio RD
 
 ## Report a problem or suggest a feature
 

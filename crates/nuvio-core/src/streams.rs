@@ -157,6 +157,21 @@ pub struct StreamServerTarget {
     pub media_source_id: Option<String>,
 }
 
+/// A built-in Easynews search hit (`builtin:easynews`): what its NZB relay and playback need.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StreamEasynews {
+    /// The self-contained token Easynews' `dl-nzb` POST expects.
+    pub id: String,
+    /// The Usenet subject (card description; badge matching).
+    pub title: String,
+    pub filename: String,
+    pub size_bytes: i64,
+    pub season: Option<i64>,
+    pub episode: Option<i64>,
+    pub year: Option<i32>,
+}
+
 /// A stream returned by an addon (`StreamItem`). Debrid `clientResolve`, Usenet and server
 /// targets are kept as raw data until their milestones (M3) wire them up.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -213,6 +228,9 @@ pub struct StreamItem {
     /// `serverTarget`: a media-server candidate prepared through `ServerPlayback`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_target: Option<StreamServerTarget>,
+    /// Set by the built-in Easynews source; resolved through its local NZB relay at playback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub easynews: Option<StreamEasynews>,
 }
 
 /// `StreamDebridCacheState`.
