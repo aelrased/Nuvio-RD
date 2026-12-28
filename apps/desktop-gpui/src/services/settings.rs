@@ -2,7 +2,7 @@
 //! control may be written here; desktop preferences owned by another feature stay untouched.
 use super::{Catalog, Data, Result, err};
 use nuvio_core::{
-    DecoderPriority,
+    DecoderPriority, HardwareDecoder,
     home_catalog::HomeCatalogSettings,
 };
 use nuvio_player::{
@@ -43,6 +43,7 @@ impl PlaybackPreferences {
     /// What of these libmpv is started with.
     pub(crate) fn configure(&self, config: &mut nuvio_core::PlayerInitConfig) {
         config.decoder_priority = self.decoder_priority;
+        config.hardware_decoder = self.hardware_decoder;
         config.nvidia_rtx_super_resolution = self.rtx_super_resolution;
         config.nvidia_rtx_hdr = self.rtx_hdr;
         config.video_enhancement = self.video_enhancement;
@@ -55,6 +56,7 @@ impl PlaybackPreferences {
 pub struct PlaybackPreferences {
     pub(crate) interface: PlaybackInterface,
     pub decoder_priority: DecoderPriority,
+    pub hardware_decoder: HardwareDecoder,
     /// NVIDIA's own sharpening and HDR, where libmpv draws with Direct3D itself.
     pub rtx_super_resolution: bool,
     pub rtx_hdr: bool,
@@ -150,6 +152,7 @@ pub(crate) const INTRODB_KEY: &str = "introdb_api_key";
 /// The switch there was before each kind of segment got its own.
 pub(crate) const AUTO_SKIP_CREDITS: &str = "auto_skip_movie_credits";
 pub(crate) const DECODER: &str = "decoder_priority";
+pub(crate) const HARDWARE_DECODER: &str = "hardware_decoder";
 pub(crate) const RTX_SUPER_RESOLUTION: &str = "nvidia_rtx_super_resolution_enabled";
 pub(crate) const RTX_HDR: &str = "nvidia_rtx_hdr_enabled";
 pub(crate) const VIDEO_ENHANCEMENT: &str = "video_enhancement";
@@ -337,6 +340,11 @@ impl Data {
                 .and_then(|v| v.trim().parse().ok())
                 .map(DecoderPriority::from_i32)
                 .unwrap_or_default(),
+            hardware_decoder: self
+                .preference(HARDWARE_DECODER)?
+                .and_then(|v| v.trim().parse().ok())
+                .map(HardwareDecoder::from_i32)
+                .unwrap_or_default(),
             rtx_super_resolution: flag(RTX_SUPER_RESOLUTION, false)?,
             rtx_hdr: flag(RTX_HDR, false)?,
             video_enhancement: self
@@ -494,11 +502,13 @@ mod tests {
         let a = Data::new(db.clone(), 1, 1).unwrap();
         let b = Data::new(db.clone(), 2, 1).unwrap();
         a.set(DECODER, DecoderPriority::Software.as_i32());
+        a.set(HARDWARE_DECODER, HardwareDecoder::Nvidia.as_i32());
         a.set(AUDIO, "eng");
         a.set(UP_NEXT_PERCENT, 200.);
         let after = a.native_playback_settings().unwrap();
         assert_eq!(after.primary_audio, "en");
         assert_eq!(after.decoder_priority, DecoderPriority::Software);
+        assert_eq!(after.hardware_decoder, HardwareDecoder::Nvidia);
         assert!(after.threshold.threshold_percent < 200.);
         a.set(UP_NEXT_PERCENT, f32::NAN);
         let after = a.native_playback_settings().unwrap();
@@ -512,6 +522,10 @@ mod tests {
         assert_eq!(
             b.native_playback_settings().unwrap().decoder_priority,
             DecoderPriority::Auto
+        );
+        assert_eq!(
+            b.native_playback_settings().unwrap().hardware_decoder,
+            HardwareDecoder::Auto
         );
     }
     #[test]

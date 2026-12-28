@@ -18,6 +18,7 @@ fn profile_native_playback_without_window() {
         let config = nuvio_core::PlayerInitConfig {
             source_url: clip.to_str().unwrap().into(),
             decoder_priority: prefs.decoder_priority,
+            hardware_decoder: prefs.hardware_decoder,
             ..Default::default()
         };
         let (connection, output) = crate::player::open_config_with_tracks(

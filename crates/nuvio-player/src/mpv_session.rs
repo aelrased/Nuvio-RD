@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use nuvio_core::media_source::is_allowed_player_source_in;
 use nuvio_core::player::events;
 use nuvio_core::{
-    DecoderPriority, MpvTrack, PLAYBACK_END_TOLERANCE_MS, PlayerError, PlayerEvent, PlayerInitConfig,
-    PlayerPlaybackSnapshot, ResizeMode, SubtitleAppearance, SubtitleStyle, reached_position_ms,
+    DecoderPriority, HardwareDecoder, MpvTrack, PLAYBACK_END_TOLERANCE_MS, PlayerError, PlayerEvent,
+    PlayerInitConfig, PlayerPlaybackSnapshot, ResizeMode, SubtitleAppearance, SubtitleStyle,
+    reached_position_ms,
 };
 
 use crate::mpv_ffi::{
@@ -75,10 +76,19 @@ pub fn build_mpv_options(cfg: &PlayerInitConfig, profile: &MpvOptionsProfile) ->
         ("volume-max", "200".into()),
         ("vo", "gpu-next,gpu,".into()),
     ];
-    let hwdec = match (cfg.decoder_priority, rtx_video) {
-        (DecoderPriority::Software, _) => "no",
-        (_, true) => "d3d11va",
-        (_, false) => "auto",
+    let hardware_decoder = if cfg!(target_os = "linux") {
+        cfg.hardware_decoder
+    } else {
+        HardwareDecoder::Auto
+    };
+    let hwdec = if cfg.decoder_priority == DecoderPriority::Software
+        || hardware_decoder == HardwareDecoder::Software
+    {
+        "no"
+    } else if rtx_video {
+        "d3d11va"
+    } else {
+        hardware_decoder.mpv_hwdec()
     };
     if rtx_video {
         options.push(("gpu-api", "d3d11".into()));
@@ -1513,6 +1523,32 @@ mod tests {
         let options = build_mpv_options(&cfg, &MpvOptionsProfile::default());
         assert_eq!(option(&options, "hwdec"), Some("no"));
         assert_eq!(option(&options, "vd-lavc-software-fallback"), Some("yes"));
+    }
+
+    #[test]
+    fn explicit_hardware_decoder_overrides_auto_and_honours_software_priority() {
+        let mut cfg = config();
+        cfg.hardware_decoder = HardwareDecoder::Software;
+        let options = build_mpv_options(&cfg, &MpvOptionsProfile::default());
+        assert_eq!(option(&options, "hwdec"), Some("no"));
+
+        cfg.decoder_priority = DecoderPriority::Software;
+        cfg.hardware_decoder = HardwareDecoder::Nvidia;
+        let options = build_mpv_options(&cfg, &MpvOptionsProfile::default());
+        assert_eq!(option(&options, "hwdec"), Some("no"));
+
+        cfg.decoder_priority = DecoderPriority::Auto;
+        let options = build_mpv_options(&cfg, &MpvOptionsProfile::default());
+        assert_eq!(
+            option(&options, "hwdec"),
+            Some(HardwareDecoder::Nvidia.mpv_hwdec())
+        );
+        cfg.hardware_decoder = HardwareDecoder::Amd;
+        let options = build_mpv_options(&cfg, &MpvOptionsProfile::default());
+        assert_eq!(
+            option(&options, "hwdec"),
+            Some(HardwareDecoder::Amd.mpv_hwdec())
+        );
     }
 
     #[test]

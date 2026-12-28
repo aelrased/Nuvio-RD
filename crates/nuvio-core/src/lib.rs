@@ -50,8 +50,8 @@ pub use library::LibraryItem;
 pub use meta::{MetaDetails, MetaPreview, MetaVideo, PosterShape};
 pub use player::reached_position_ms;
 pub use player::{
-    DecoderPriority, MpvTrack, PLAYBACK_END_TOLERANCE_MS, PlayerEvent, PlayerInitConfig,
-    PlayerPlaybackSnapshot, ResizeMode, SubtitleAppearance, SubtitleStyle,
+    DecoderPriority, HardwareDecoder, MpvTrack, PLAYBACK_END_TOLERANCE_MS, PlayerEvent,
+    PlayerInitConfig, PlayerPlaybackSnapshot, ResizeMode, SubtitleAppearance, SubtitleStyle,
 };
 pub use player_settings::PlayerSettings;
 pub use poster::{AnimatedArtworkMode, PosterCardStyle};

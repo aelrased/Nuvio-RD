@@ -57,9 +57,23 @@ def elf_arch(binary):
     return arch
 
 
+def linux_engines(given, arch):
+    """Optional Linux Usenet sidecar, installed beside the app binary."""
+    found = {}
+    for path in given:
+        src = artifact(path)
+        if src.name != "nuvio-usenet" or src.name in found:
+            raise ValueError(f"Linux package accepts one nuvio-usenet engine: {src.name}")
+        if elf_arch(src) != arch:
+            raise ValueError(f"Usenet engine architecture does not match the app: {src.name}")
+        found[src.name] = src
+    return found
+
+
 def linux(a, stage, target):
     binary = artifact(a.binary)
     arch = elf_arch(binary)
+    engines = linux_engines(a.engine, arch)
     if "interpreter:" not in output("readelf", "-lW", binary):
         raise ValueError("Provide a dynamically linked GNU/Linux executable.")
     versions = re.findall(r"Name: GLIBC_(\d+)\.(\d+)(?:\.(\d+))?\b",
@@ -86,6 +100,8 @@ def linux(a, stage, target):
     deps = {f"libc6 (>= {version})", "libmpv2", "libvulkan1", "libfontconfig1"}
     deps.update(shared[n] for n in sonames if shared[n])
     put(binary, stage / "usr/bin/nuvio-rd", 0o755)
+    for name, src in sorted(engines.items()):
+        put(src, stage / "usr/bin" / name, 0o755)
     put(ICONS / "icon.png", stage / f"usr/share/icons/hicolor/512x512/apps/{APP}.png")
     put(ROOT / "LICENSE", stage / "usr/share/doc/nuvio-rd/copyright")
     desktop = (
@@ -568,7 +584,7 @@ def main():
     parser.add_argument("--runtime", action="append", type=Path, default=[])
     parser.add_argument("--runtime-license", type=Path)
     parser.add_argument("--engine", action="append", type=Path, default=[],
-                        help="Windows: nuvio_engine.dll or nuvio-usenet.exe, for the folder binaries.")
+                        help="Linux: nuvio-usenet; Windows: nuvio_engine.dll or nuvio-usenet.exe.")
     parser.add_argument("--speech-runtime", action="append", type=Path, default=[],
                         help="Windows: a DLL of sherpa-onnx, for the folder audiosync-runtime.")
     parser.add_argument("--licenses", type=Path,
@@ -582,8 +598,10 @@ def main():
             raise ValueError("Invalid maintainer field.")
         if a.platform != "macos" and a.bundle_only:
             raise ValueError("--bundle-only is macOS-only.")
-        if a.platform != "windows" and (a.engine or a.speech_runtime or a.licenses):
-            raise ValueError("--engine, --speech-runtime and --licenses are for Windows.")
+        if a.platform == "macos" and a.engine:
+            raise ValueError("--engine is for Linux and Windows.")
+        if a.platform != "windows" and (a.speech_runtime or a.licenses):
+            raise ValueError("--speech-runtime and --licenses are for Windows.")
         if a.platform == "linux" and (a.runtime or a.runtime_license):
             raise ValueError("Linux supplies the runtime exclusively through package dependencies.")
         binary = artifact(a.binary)

@@ -1,6 +1,7 @@
 # Rust
 /target/
 **/target/
+/dist/
 
 # Local tools
 node_modules/

@@ -37,16 +37,23 @@ fn profile_direct_libmpv_lifetimes() {
         let config = nuvio_core::PlayerInitConfig {
             source_url: clip.to_str().unwrap().into(),
             decoder_priority: prefs.decoder_priority,
+            hardware_decoder: prefs.hardware_decoder,
             ..Default::default()
+        };
+        let hardware_decoder = if cfg!(target_os = "linux") {
+            prefs.hardware_decoder
+        } else {
+            nuvio_core::HardwareDecoder::Auto
         };
         let mut options = MpvOptionsProfile::default();
         options.extra_options.push(("ao".into(), "null".into()));
         let decoder = if prefs.decoder_priority == nuvio_core::DecoderPriority::Software
+            || hardware_decoder == nuvio_core::HardwareDecoder::Software
             || std::env::var("NUVIO_GPUI_HWDEC").as_deref() == Ok("no")
         {
             "no"
         } else {
-            "auto-copy"
+            hardware_decoder.mpv_copy_hwdec()
         };
         options.extra_options.push(("hwdec".into(), decoder.into()));
         let session = MpvSession::prepare_render(api, &config, &options).unwrap();

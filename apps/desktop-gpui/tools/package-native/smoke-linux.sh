@@ -29,7 +29,17 @@ desktop-file-validate "$root"/usr/share/applications/*.desktop
 grep -Fxq 'Name=Nuvio RD' "$entry"
 grep -Fxq 'Exec=nuvio-rd %f' "$entry"
 test -z "$(find "$root" -type l -print -quit)"
-test -z "$(find "$root" -type f ! -path "$root/usr/bin/nuvio-rd" ! -path "$root/usr/share/applications/io.github.haaihond.NuvioRs.desktop" ! -path "$root/usr/share/applications/io.github.haaihond.NuvioRs.url.desktop" ! -path "$root/usr/share/doc/nuvio-rd/copyright" ! -path "$root/usr/share/icons/hicolor/512x512/apps/io.github.haaihond.NuvioRs.png" -print -quit)"
+while IFS= read -r file; do
+  case "$file" in
+    "$root/usr/bin/nuvio-rd"|\
+    "$root/usr/bin/nuvio-usenet"|\
+    "$root/usr/share/applications/io.github.haaihond.NuvioRs.desktop"|\
+    "$root/usr/share/applications/io.github.haaihond.NuvioRs.url.desktop"|\
+    "$root/usr/share/doc/nuvio-rd/copyright"|\
+    "$root/usr/share/icons/hicolor/512x512/apps/io.github.haaihond.NuvioRs.png") ;;
+    *) echo "Unexpected packaged file: $file" >&2; exit 1 ;;
+  esac
+done < <(find "$root" -type f)
 if [[ "$(dpkg-deb --field "$package" Architecture)" != "$(dpkg --print-architecture)" ]]; then
   echo "Package contents and input hash passed; execution not tested on this architecture."
   exit 0
@@ -55,7 +65,7 @@ clean=(env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DBUS_SESSION_BUS_A
 status=0
 "${clean[@]}" "$app" >"$base/no-display.log" 2>&1 || status=$?
 test "$status" -eq 1
-grep -Fq 'Nuvio needs an X11 or Wayland display' "$base/no-display.log"
+grep -Eq '^Nuvio( RD)? needs an X11 or Wayland display\.$' "$base/no-display.log"
 test -z "$(find "$base/config" "$base/data" -type f -print -quit)"
 sha256sum "$package" "$app"
 echo "Verified extract, exact binary identity, desktop metadata, isolation, help and no-display failure."

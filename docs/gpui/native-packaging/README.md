@@ -28,12 +28,21 @@ loader, and font stack instead of silently bundling a host runtime.
 
 ```bash
 PY=apps/desktop-gpui/tools/package-native/package.py
-python3 "$PY" linux --binary /path/to/nuvio-gpui --output /path/to/new-deb-output
+python3 "$PY" linux --binary /path/to/nuvio-gpui \
+  --engine /path/to/nuvio-usenet --output /path/to/new-deb-output
 bash apps/desktop-gpui/tools/package-native/smoke-linux.sh \
   /path/to/new-deb-output/nuvio-rd_0.1.0-beta.1_amd64.deb /path/to/nuvio-gpui
 # Optional, operator-run installation after reviewing the package:
 # sudo apt install /path/to/new-deb-output/nuvio-rd_0.1.0-beta.1_amd64.deb
+
+# AppImage from the same binary and Usenet sidecar:
+VERSION=0.1.13 BINARY=/path/to/nuvio-gpui ENGINE=/path/to/nuvio-usenet \
+  bash apps/desktop-gpui/tools/package-native/appimage-linux.sh
 ```
+
+Passing `--engine /path/to/nuvio-usenet` (Linux only) installs the Linux Usenet
+sidecar beside the app as `/usr/bin/nuvio-usenet`; omitting it keeps the earlier
+DEB contents unchanged. The AppImage script bundles the sidecar the same way.
 
 The desktop entry advertises common local media types and uses one local path (`%f`).
 `--enable-protocol` adds a separate `nuvio-gpui:` desktop handler using

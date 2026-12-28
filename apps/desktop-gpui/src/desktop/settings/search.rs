@@ -337,6 +337,8 @@ const ENTRIES: &[(Place, &str, &str, &str)] = &[
     (StreamSelection, "settings_playback_allowed_addons", "", "settings_playback_page_stream_selection"),
     (StreamSelection, "settings_playback_allowed_plugins", "", "settings_playback_page_stream_selection"),
     (Video, "settings_playback_decoder_priority", "", "settings_playback_page_video"),
+    #[cfg(target_os = "linux")]
+    (Video, "settings_playback_hardware_decoder", "", "settings_playback_page_video"),
     (Audio, "settings_playback_remember_audio_delay", "settings_playback_remember_audio_delay_description", "settings_playback_page_audio"),
     (Audio, "settings_playback_downmix", "settings_playback_downmix_description", "settings_playback_page_audio"),
     (SkipSegments, "settings_playback_skip_intro_outro_recap", "settings_playback_skip_intro_outro_recap_description", "settings_playback_page_skip"),

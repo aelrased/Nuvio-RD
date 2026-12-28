@@ -1032,10 +1032,18 @@ fn play(
     let without_hwdec = std::env::var("NUVIO_GPUI_HWDEC").as_deref() == Ok("no");
     // Frames that go through the processor have to be there. mpv can select a copy-capable
     // hardware decoder, with software fallback on unsupported hosts.
-    let copying_decoder = if cfg.decoder_priority == nuvio_core::DecoderPriority::Software || without_hwdec {
+    let hardware_decoder = if cfg!(target_os = "linux") {
+        cfg.hardware_decoder
+    } else {
+        nuvio_core::HardwareDecoder::Auto
+    };
+    let copying_decoder = if cfg.decoder_priority == nuvio_core::DecoderPriority::Software
+        || hardware_decoder == nuvio_core::HardwareDecoder::Software
+        || without_hwdec
+    {
         "no"
     } else {
-        "auto-copy"
+        hardware_decoder.mpv_copy_hwdec()
     };
     #[cfg(windows)]
     if let Some(surface) = &surface {
@@ -2349,6 +2357,7 @@ mod mailbox_tests {
             speed_hold: Default::default(),
             look: Default::default(),
             loads: Default::default(),
+            alive: Arc::new(AtomicBool::new(true)),
         };
         connection.try_send(Command::Toggle).unwrap();
         for t in 0..100 {

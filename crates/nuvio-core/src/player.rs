@@ -38,6 +38,76 @@ impl DecoderPriority {
     }
 }
 
+/// Which GPU or hardware video decoder libmpv should prefer.
+///
+/// `Auto` lets mpv/FFmpeg probe the available device decoders; the vendor choices force a
+/// decoder backend (with software fallback unless [`DecoderPriority::HardwareOnly`] is selected).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HardwareDecoder {
+    /// Best hardware decoder available on this machine, with mpv's normal fallback.
+    #[default]
+    Auto,
+    /// NVIDIA NVDEC/CUDA.
+    Nvidia,
+    /// AMD hardware decoding through VAAPI on Linux.
+    Amd,
+    /// Software decoding only.
+    Software,
+}
+
+impl HardwareDecoder {
+    pub const fn as_i32(self) -> i32 {
+        match self {
+            Self::Auto => 0,
+            Self::Nvidia => 1,
+            Self::Amd => 2,
+            Self::Software => 3,
+        }
+    }
+
+    pub const fn from_i32(value: i32) -> Self {
+        match value {
+            1 => Self::Nvidia,
+            2 => Self::Amd,
+            3 => Self::Software,
+            _ => Self::Auto,
+        }
+    }
+
+    /// libmpv `hwdec` value for the app's rendered video path.
+    ///
+    /// This selection is Linux-only: Windows keeps its D3D11/RTX path and macOS keeps
+    /// VideoToolbox exactly as before, even if a value was carried over from another profile.
+    /// Forced Linux GPU choices use copy-back decoders so decoding works even when the UI is
+    /// drawn by another GPU on a hybrid laptop, then the frame is uploaded to the current surface.
+    pub const fn mpv_hwdec(self) -> &'static str {
+        if !cfg!(target_os = "linux") {
+            return "auto";
+        }
+        match self {
+            Self::Auto => "auto",
+            Self::Nvidia => "nvdec-copy",
+            Self::Amd => "vaapi-copy",
+            Self::Software => "no",
+        }
+    }
+
+    /// libmpv `hwdec` value for the CPU-frame fallback path (`auto-copy` behaviour).
+    /// Linux-only like [`Self::mpv_hwdec`].
+    pub const fn mpv_copy_hwdec(self) -> &'static str {
+        if !cfg!(target_os = "linux") {
+            return "auto-copy";
+        }
+        match self {
+            Self::Auto => "auto-copy",
+            Self::Nvidia => "nvdec-copy",
+            Self::Amd => "vaapi-copy",
+            Self::Software => "no",
+        }
+    }
+}
+
 /// Video resize mode. Numeric values match `setResizeMode` in the native bridge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -264,6 +334,8 @@ pub struct PlayerInitConfig {
     /// `start=<percent>%` (`windows/player_bridge.cpp:1929-1938`).
     pub initial_progress_fraction: Option<f32>,
     pub decoder_priority: DecoderPriority,
+    /// Preferred GPU/hardware decoder backend.
+    pub hardware_decoder: HardwareDecoder,
     pub nvidia_rtx_super_resolution: bool,
     pub nvidia_rtx_hdr: bool,
     /// Image enhancement level: off, movies, Anime4K fast or Anime4K quality.
@@ -290,6 +362,7 @@ impl Default for PlayerInitConfig {
             initial_position_ms: 0,
             initial_progress_fraction: None,
             decoder_priority: DecoderPriority::Auto,
+            hardware_decoder: HardwareDecoder::Auto,
             nvidia_rtx_super_resolution: false,
             nvidia_rtx_hdr: false,
             video_enhancement: crate::picture::Enhancement::Off,
@@ -481,6 +554,30 @@ mod tests {
         }
         assert_eq!(DecoderPriority::from_i32(7), DecoderPriority::Auto);
         assert_eq!(DecoderPriority::from_i32(-1), DecoderPriority::Auto);
+    }
+
+    #[test]
+    fn hardware_decoder_round_trips_and_maps_to_mpv_backends() {
+        for decoder in [
+            HardwareDecoder::Auto,
+            HardwareDecoder::Nvidia,
+            HardwareDecoder::Amd,
+            HardwareDecoder::Software,
+        ] {
+            assert_eq!(HardwareDecoder::from_i32(decoder.as_i32()), decoder);
+            let json = serde_json::to_string(&decoder).unwrap();
+            assert_eq!(serde_json::from_str::<HardwareDecoder>(&json).unwrap(), decoder);
+        }
+        assert_eq!(HardwareDecoder::from_i32(99), HardwareDecoder::Auto);
+        assert_eq!(HardwareDecoder::Auto.mpv_hwdec(), "auto");
+        assert_eq!(HardwareDecoder::Software.mpv_hwdec(), "no");
+        assert_eq!(HardwareDecoder::Software.mpv_copy_hwdec(), "no");
+        if cfg!(target_os = "linux") {
+            assert_eq!(HardwareDecoder::Nvidia.mpv_hwdec(), "nvdec-copy");
+            assert_eq!(HardwareDecoder::Nvidia.mpv_copy_hwdec(), "nvdec-copy");
+            assert_eq!(HardwareDecoder::Amd.mpv_hwdec(), "vaapi-copy");
+            assert_eq!(HardwareDecoder::Amd.mpv_copy_hwdec(), "vaapi-copy");
+        }
     }
 
     #[test]

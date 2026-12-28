@@ -11,6 +11,7 @@ use crate::{
     },
 };
 use nuvio_core::{
+    HardwareDecoder,
     stream_auto_play::{self as auto_play, keys},
     subtitle_style as style,
 };
@@ -44,6 +45,7 @@ pub(super) const KEYS: &[&str] = &[
     service::HOLD_ENABLED,
     service::HOLD_VALUE,
     service::DECODER,
+    service::HARDWARE_DECODER,
     service::RTX_SUPER_RESOLUTION,
     service::RTX_HDR,
     service::VIDEO_ENHANCEMENT,
@@ -402,6 +404,12 @@ impl Sheet<'_, '_> {
             .map(DecoderPriority::from_i32)
             .unwrap_or_default()
     }
+    fn hardware_decoder(&self) -> HardwareDecoder {
+        self.values
+            .parsed(service::HARDWARE_DECODER)
+            .map(HardwareDecoder::from_i32)
+            .unwrap_or_default()
+    }
     fn video(&self) -> Vec<Div> {
         const OPTIONS: [(DecoderPriority, &str); 3] = [
             (
@@ -410,6 +418,12 @@ impl Sheet<'_, '_> {
             ),
             (DecoderPriority::Auto, "settings_playback_decoder_prefer_device"),
             (DecoderPriority::Software, "settings_playback_decoder_prefer_app"),
+        ];
+        const HARDWARE_OPTIONS: [(HardwareDecoder, &str); 4] = [
+            (HardwareDecoder::Auto, "settings_playback_hardware_decoder_auto"),
+            (HardwareDecoder::Nvidia, "settings_playback_hardware_decoder_nvidia"),
+            (HardwareDecoder::Amd, "settings_playback_hardware_decoder_amd"),
+            (HardwareDecoder::Software, "settings_playback_hardware_decoder_software"),
         ];
         let title = "settings_playback_decoder_priority";
         let stored = |decoder: DecoderPriority| decoder.as_i32().to_string();
@@ -421,7 +435,21 @@ impl Sheet<'_, '_> {
             |_| None,
             stored,
         );
-        let mut sections = vec![self.section("settings_playback_section_decoder", vec![row.enabled(self.here)])];
+        let hardware = self.choose(
+            service::HARDWARE_DECODER,
+            "settings_playback_hardware_decoder",
+            self.hardware_decoder(),
+            &HARDWARE_OPTIONS,
+            |_| None,
+            |decoder: HardwareDecoder| decoder.as_i32().to_string(),
+        );
+        let mut decoder_rows = vec![row.enabled(self.here)];
+        // The vendor/GPU decoder selector is Linux-only so Windows and macOS keep their existing
+        // D3D11/RTX and VideoToolbox decoder paths untouched.
+        if cfg!(target_os = "linux") {
+            decoder_rows.push(hardware.enabled(self.here));
+        }
+        let mut sections = vec![self.section("settings_playback_section_decoder", decoder_rows)];
         if cfg!(windows) {
             let rows = vec![
                 self.switch(
