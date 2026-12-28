@@ -122,6 +122,7 @@ mod smoke;
 mod smooth_scroll;
 mod source_policy;
 mod spatial;
+pub(crate) mod launch_intro;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod startup_fixture;
 mod state_card;

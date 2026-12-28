@@ -1025,7 +1025,16 @@ impl Player {
             && !detached;
         self.set_glass(window, is_main, through);
         if self.shows_app() {
-            return crate::desktop::render(self, window, cx);
+            let content = crate::desktop::render(self, window, cx);
+            if let Some(intro) = self.launch_intro_overlay(cx) {
+                return div()
+                    .id("app-frame")
+                    .relative()
+                    .size_full()
+                    .child(content)
+                    .child(intro);
+            }
+            return content;
         }
         if is_main && let Some(desktop) = &mut self.desktop {
             desktop.page_fade.forget();

@@ -19,7 +19,7 @@ use std::{
 use tokio::sync::Semaphore;
 
 mod kept;
-mod moving;
+pub(crate) mod moving;
 mod scale;
 mod vector;
 

@@ -296,12 +296,14 @@ where
             // Between the app and the player the window changes scale before the next frame.
             window
                 .observe(&player, cx, move |player, window, cx| {
-                    let view = player.read(cx);
-                    let shown = view.shows_app();
-                    let reveal = launching && view.launch_ready();
+                    let (shown, reveal) = {
+                        let view = player.read(cx);
+                        (view.shows_app(), launching && view.launch_ready())
+                    };
                     ui_scale::follow(window, shown, cx);
                     if reveal {
                         launching = false;
+                        player.update(cx, |player, cx| player.start_launch_intro(cx));
                         window.activate_window();
                     }
                 })
@@ -417,6 +419,8 @@ struct Player {
     picture: nuvio_player::visuals::PictureSettings,
     /// Whether the untouched picture is shown (compare).
     picture_compare: bool,
+    /// The animated launch intro played once when the app window first appears.
+    launch_intro: Option<desktop::launch_intro::LaunchIntro>,
 }
 
 impl Player {
@@ -559,6 +563,7 @@ impl Player {
             interface: Default::default(),
             picture: Default::default(),
             picture_compare: false,
+            launch_intro: None,
         }
     }
 

@@ -105,7 +105,7 @@ fn play(file: &Arc<[u8]>, edge: u32, out: &mpsc::SyncSender<Frame>) {
     }
 }
 
-pub(super) struct Player {
+pub(crate) struct Player {
     frames: mpsc::Receiver<Frame>,
     shown: Option<Arc<RenderImage>>,
     due: Instant,
@@ -115,7 +115,7 @@ pub(super) struct Player {
     over: bool,
 }
 impl Player {
-    pub(super) fn start(file: Arc<[u8]>, edge: u32, now: Instant) -> Option<Self> {
+    pub(crate) fn start(file: Arc<[u8]>, edge: u32, now: Instant) -> Option<Self> {
         let (out, frames) = mpsc::sync_channel(1);
         let thread = std::thread::Builder::new().name("moving picture".into());
         thread.spawn(move || play(&file, edge, &out)).ok()?;
@@ -128,7 +128,7 @@ impl Player {
         })
     }
     /// Moves on to the frame that is due, and lets go of the one before it.
-    pub(super) fn advance(&mut self, now: Instant, cx: &mut App) {
+    pub(crate) fn advance(&mut self, now: Instant, cx: &mut App) {
         self.seen = now;
         while !self.over && now >= self.due {
             match self.frames.try_recv() {
@@ -145,7 +145,7 @@ impl Player {
             }
         }
     }
-    pub(super) fn shown(&self) -> Option<Arc<RenderImage>> {
+    pub(crate) fn shown(&self) -> Option<Arc<RenderImage>> {
         self.shown.clone()
     }
     /// When it has to be drawn again.
@@ -158,7 +158,7 @@ impl Player {
     pub(super) fn away(&self, now: Instant) -> bool {
         !self.over && now - self.seen > AWAY
     }
-    pub(super) fn drop_frame(self, cx: &mut App) {
+    pub(crate) fn drop_frame(self, cx: &mut App) {
         if let Some(shown) = self.shown {
             cx.drop_image(shown, None);
         }
