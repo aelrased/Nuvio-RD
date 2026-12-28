@@ -8,11 +8,11 @@ A native desktop client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop),
 
 **Beta.** Find published builds on [GitHub Releases](https://github.com/haaihond/NuvioDesktop-rs/releases). Choose **Settings → About → Check for updates** to [check for newer betas](docs/updater.md). See the [current test results and known gaps](docs/gpui/CURRENT.md) before relying on a build.
 
-| [Player](docs/screenshots/player.png) | [Appearance settings](docs/screenshots/appearance.png) |
+| [Player](docs/screenshots/player.png) | [Picture quality](docs/screenshots/picture-quality.png) |
 | --- | --- |
-| ![A local video paused with the seek bar, volume and playback controls visible](docs/screenshots/player.png) | ![Settings showing theme colors, AMOLED black and app language](docs/screenshots/appearance.png) |
+| ![Nuvio RD playing an episode with the seek bar, volume and playback controls visible](docs/screenshots/player.png) | ![Nuvio RD Picture quality settings with enhancement and motion options](docs/screenshots/picture-quality.png) |
 
-*Captured on Linux with a local profile and a generated test video.*
+*Captured on Windows with Nuvio RD.*
 
 ## What you can do
 
