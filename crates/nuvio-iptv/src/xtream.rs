@@ -380,6 +380,134 @@ pub async fn fetch_episodes(http: &HttpClient, portal: &Portal, series_id: &str)
     Ok(parse_episodes(&body))
 }
 
+/// One programme from Xtream's `get_short_epg` listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortEpgProgram {
+    pub title: String,
+    pub description: Option<String>,
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
+fn base64_bytes(input: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for byte in input.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return Vec::new(),
+        };
+        buf = (buf << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
+fn decode_epg_text(value: Option<&serde_json::Value>) -> String {
+    let Some(text) = value.and_then(|v| v.as_str()) else {
+        return String::new();
+    };
+    if text.is_empty() {
+        return String::new();
+    }
+    let bytes = base64_bytes(text);
+    let decoded = String::from_utf8_lossy(&bytes).trim().to_string();
+    if decoded.is_empty() {
+        text.trim().to_string()
+    } else {
+        decoded
+    }
+}
+
+fn epg_time(value: Option<&serde_json::Value>) -> Option<i64> {
+    let value = value?;
+    match value {
+        serde_json::Value::Number(number) => {
+            let seconds = number.as_i64()?;
+            (seconds > 1_000_000_000).then_some(seconds * 1000)
+        }
+        serde_json::Value::String(text) => {
+            let text = text.trim();
+            if let Ok(seconds) = text.parse::<i64>() {
+                return (seconds > 1_000_000_000).then_some(seconds * 1000);
+            }
+            let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+            if digits.len() >= 14 {
+                return crate::xmltv::parse_time(&digits[..14]);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Parses Xtream's `get_short_epg` answer. Titles and descriptions are base64 in the API.
+pub fn parse_short_epg(body: &str) -> Vec<ShortEpgProgram> {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(list) = root.get("epg_listings").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list {
+        let Some(start_ms) = epg_time(item.get("start_timestamp")).or_else(|| epg_time(item.get("start"))) else {
+            continue;
+        };
+        let Some(end_ms) = epg_time(item.get("stop_timestamp")).or_else(|| epg_time(item.get("end"))) else {
+            continue;
+        };
+        if end_ms <= start_ms {
+            continue;
+        }
+        let title = decode_epg_text(item.get("title"));
+        if title.is_empty() {
+            continue;
+        }
+        let description = decode_epg_text(item.get("description"));
+        out.push(ShortEpgProgram {
+            title,
+            description: (!description.is_empty()).then_some(description),
+            start_ms,
+            end_ms,
+        });
+    }
+    out.sort_by_key(|program| program.start_ms);
+    out
+}
+
+/// Fetches the next `limit` programmes of one live stream via `get_short_epg`.
+pub async fn fetch_short_epg(
+    http: &HttpClient,
+    portal: &Portal,
+    stream_id: &str,
+    limit: u32,
+) -> Result<Vec<ShortEpgProgram>, String> {
+    if stream_id.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = get_text(
+        http,
+        &portal.api_url(&[
+            ("action", "get_short_epg"),
+            ("stream_id", stream_id),
+            ("limit", &limit.to_string()),
+        ]),
+    )
+    .await?;
+    Ok(parse_short_epg(&body))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

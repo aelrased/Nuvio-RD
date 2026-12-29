@@ -3145,3 +3145,7 @@ settings_playback_hardware_decoder_auto
 settings_playback_hardware_decoder_nvidia
 settings_playback_hardware_decoder_amd
 settings_playback_hardware_decoder_software
+
+live_tv_on_now
+live_tv_up_next
+live_tv_min_left

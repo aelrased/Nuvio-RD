@@ -6,6 +6,7 @@ use nuvio_core::meta::MetaDetails;
 use nuvio_core::streams::StreamItem;
 use nuvio_core::title_names::CatalogMatcher;
 use nuvio_iptv::channels::{self, Channel};
+use nuvio_iptv::epg;
 use nuvio_iptv::m3u::{self, Playlist};
 use nuvio_iptv::xtream::{self, Category, Episode, Portal, Section, VodItem};
 use nuvio_net::{HttpClient, NetConfig};
@@ -13,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use nuvio_iptv::matches::Match;
 use nuvio_iptv::xmltv;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const XTREAM_ADDON_ID: &str = "builtin:xtream";
@@ -669,17 +670,27 @@ impl Data {
         Ok(())
     }
 
-    /// Downloads and parses an Xtream portal's XMLTV guide (sports channels around today) and
-    /// keeps a compact copy for the day.
+    /// Downloads and parses an Xtream portal's XMLTV guide and keeps a compact copy for the day.
     pub async fn load_xtream_epg(
         &self,
         http: &HttpClient,
         portal: &Portal,
     ) -> std::result::Result<EpgCache, String> {
+        self.load_xtream_epg_with(http, portal, false).await
+    }
+
+    async fn load_xtream_epg_with(
+        &self,
+        http: &HttpClient,
+        portal: &Portal,
+        force: bool,
+    ) -> std::result::Result<EpgCache, String> {
         let path = epg_cache_path(self.profile, &portal.id)
             .ok_or("The device cache folder is unavailable.")?;
-        if let Ok(bytes) = std::fs::read(&path)
+        if !force
+            && let Ok(bytes) = std::fs::read(&path)
             && let Ok(cache) = serde_json::from_slice::<EpgCache>(&bytes)
+            && cache.version == EPG_CACHE_VERSION
             && cache.server == portal.server
             && cache.username == portal.username
             && unix_now().saturating_sub(cache.fetched_at) < 12 * 3600
@@ -699,28 +710,90 @@ impl Data {
         .map_err(|_| "The guide took too long to answer.".to_string())?
         .map_err(|_| "Could not download the portal guide.".to_string())?;
         let now = unix_now() as i64 * 1000;
-        let from = now - 2 * 86_400_000;
-        let to = now + 4 * 86_400_000;
-        let all_channels = xmltv::channel_names(&xml);
-        let sports: HashSet<String> = all_channels
-            .iter()
-            .filter(|(_, name)| is_sports_text(name))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let (channels, programs) = xmltv::parse(&xml, Some(&sports), from, to);
+        let from = now - 12 * 3_600_000;
+        let to = now + 36 * 3_600_000;
+        let (channels, mut programs) = xmltv::parse(&xml, None, from, to);
+        for program in &mut programs {
+            truncate_chars(&mut program.title, 160);
+            if let Some(description) = &mut program.description {
+                truncate_chars(description, 320);
+            }
+        }
         let cache = EpgCache {
+            version: EPG_CACHE_VERSION,
             fetched_at: unix_now(),
             server: portal.server.clone(),
             username: portal.username.clone(),
             channels,
             programs,
         };
-        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), unix_now()));
         if let Ok(bytes) = serde_json::to_vec(&cache) {
             let _ = std::fs::write(&tmp, bytes);
             let _ = std::fs::rename(&tmp, &path);
         }
         Ok(cache)
+    }
+
+    /// The whole portal guide, kept once per run for the channel list and guide panel.
+    pub async fn xtream_guide(
+        &self,
+        http: &HttpClient,
+        portal: &Portal,
+        force: bool,
+    ) -> std::result::Result<Arc<LiveGuide>, String> {
+        let key = live_guide_key(self.profile, portal);
+        if !force
+            && let Ok(guard) = live_guides().lock()
+            && let Some(guide) = guard.get(&key)
+        {
+            return Ok(guide.clone());
+        }
+        let cache = self.load_xtream_epg_with(http, portal, force).await?;
+        let guide = Arc::new(LiveGuide::from_cache(&cache));
+        if let Ok(mut guard) = live_guides().lock() {
+            guard.insert(key, guide.clone());
+        }
+        Ok(guide)
+    }
+
+    /// The guide programmes of one channel: the portal's XMLTV guide, then `get_short_epg`.
+    pub async fn xtream_guide_for_channel(
+        &self,
+        http: &HttpClient,
+        channel: &Channel,
+        force: bool,
+    ) -> std::result::Result<(Arc<LiveGuide>, Vec<epg::Program>), String> {
+        let portal_id = channel
+            .addon_id
+            .strip_prefix("xtream:")
+            .ok_or("This channel has no guide.")?;
+        let portal = self
+            .iptv_portals()
+            .into_iter()
+            .find(|portal| portal.id == portal_id)
+            .ok_or("This channel's portal is not saved.")?;
+        let guide = self.xtream_guide(http, &portal, force).await?;
+        let now = unix_now() as i64 * 1000;
+        let mut programs = guide.programs(&channel.name, now);
+        if programs.is_empty() {
+            if let Ok(list) = xtream::fetch_short_epg(http, &portal, &channel.meta_id, 8).await {
+                programs = list
+                    .into_iter()
+                    .filter(|program| {
+                        program.end_ms >= now - epg::BACK && program.start_ms <= now + epg::AHEAD
+                    })
+                    .map(|program| epg::Program {
+                        start_ms: program.start_ms,
+                        end_ms: program.end_ms,
+                        title: program.title,
+                        description: program.description,
+                    })
+                    .collect();
+                programs.sort_by_key(|program| program.start_ms);
+            }
+        }
+        Ok((guide, programs))
     }
 
     /// The saved sports channels whose guide lists `game` around kick-off.
@@ -798,8 +871,12 @@ impl Data {
     }
 }
 
+const EPG_CACHE_VERSION: u32 = 2;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct EpgCache {
+    #[serde(default)]
+    version: u32,
     #[serde(default)]
     fetched_at: u64,
     #[serde(default)]
@@ -810,6 +887,133 @@ pub(crate) struct EpgCache {
     channels: Vec<(String, String)>,
     #[serde(default)]
     programs: Vec<xmltv::Program>,
+}
+
+fn truncate_chars(text: &mut String, max: usize) {
+    if text.chars().count() > max {
+        *text = text.chars().take(max).collect::<String>();
+    }
+}
+
+fn live_guides() -> &'static Mutex<HashMap<String, Arc<LiveGuide>>> {
+    static GUIDES: OnceLock<Mutex<HashMap<String, Arc<LiveGuide>>>> = OnceLock::new();
+    GUIDES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn live_guide_key(profile: i32, portal: &Portal) -> String {
+    format!("{profile}|{}|{}|{}", portal.id, portal.server, portal.username)
+}
+
+/// Tokens that say how a channel is encoded or packaged, not which channel it is, so a live
+/// `BEIN SERIES 1 HEVC` can use the guide of `BEIN SERIES 1 FHD` when the exact name is absent.
+fn soft_channel_name(name: &str) -> String {
+    let mut plain = String::with_capacity(name.len());
+    let mut depth = 0i32;
+    for ch in name.chars() {
+        match ch {
+            '[' | '(' | '{' => depth += 1,
+            ']' | ')' | '}' => depth = (depth - 1).max(0),
+            _ if depth == 0 => plain.push(ch),
+            _ => {}
+        }
+    }
+    normalize_channel_name(&plain)
+        .split_whitespace()
+        .filter(|token| {
+            !matches!(
+                *token,
+                "fhd" | "uhd" | "hd" | "sd" | "4k" | "8k" | "hevc" | "h265" | "multi" | "bk"
+                    | "bk1" | "event" | "only" | "live" | "backup" | "backup1" | "replay" | "test"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A portal's XMLTV guide grouped by normalised channel display name.
+pub(crate) struct LiveGuide {
+    channels: HashMap<String, Vec<epg::Program>>,
+    soft_channels: HashMap<String, Vec<epg::Program>>,
+}
+
+impl LiveGuide {
+    fn from_cache(cache: &EpgCache) -> Self {
+        let mut programs_by_id: HashMap<&str, Vec<&xmltv::Program>> = HashMap::new();
+        for program in &cache.programs {
+            programs_by_id
+                .entry(program.channel_id.as_str())
+                .or_default()
+                .push(program);
+        }
+        let mut channels: HashMap<String, Vec<epg::Program>> = HashMap::new();
+        for (id, display) in &cache.channels {
+            let Some(list) = programs_by_id.get(id.as_str()) else {
+                continue;
+            };
+            let name = normalize_channel_name(display);
+            if name.is_empty() {
+                continue;
+            }
+            let slot = channels.entry(name).or_default();
+            for program in list {
+                slot.push(epg::Program {
+                    start_ms: program.start_ms,
+                    end_ms: program.end_ms,
+                    title: program.title.clone(),
+                    description: program.description.clone(),
+                });
+            }
+        }
+        for list in channels.values_mut() {
+            list.sort_by_key(|program| program.start_ms);
+            list.dedup_by(|a, b| {
+                a.start_ms == b.start_ms && a.end_ms == b.end_ms && a.title == b.title
+            });
+        }
+        let mut soft_channels: HashMap<String, Vec<epg::Program>> = HashMap::new();
+        for (name, programs) in &channels {
+            let soft = soft_channel_name(name);
+            if !soft.is_empty() {
+                soft_channels
+                    .entry(soft)
+                    .or_insert_with(|| programs.clone());
+            }
+        }
+        Self {
+            channels,
+            soft_channels,
+        }
+    }
+
+    fn programs_ref(&self, channel_name: &str) -> Option<&Vec<epg::Program>> {
+        let name = normalize_channel_name(channel_name);
+        if let Some(list) = self.channels.get(&name) {
+            return Some(list);
+        }
+        let soft = soft_channel_name(channel_name);
+        if soft.is_empty() {
+            return None;
+        }
+        self.soft_channels.get(&soft)
+    }
+
+    pub fn programs(&self, channel_name: &str, now_ms: i64) -> Vec<epg::Program> {
+        let Some(list) = self.programs_ref(channel_name) else {
+            return Vec::new();
+        };
+        list.iter()
+            .filter(|program| {
+                program.end_ms >= now_ms - epg::BACK && program.start_ms <= now_ms + epg::AHEAD
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn current(&self, channel_name: &str, now_ms: i64) -> Option<&epg::Program> {
+        self.programs_ref(channel_name)?
+            .iter()
+            .find(|program| program.start_ms <= now_ms && now_ms < program.end_ms)
+    }
 }
 
 fn epg_cache_path(profile: i32, portal_id: &str) -> Option<PathBuf> {

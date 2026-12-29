@@ -2,7 +2,7 @@
 //! channel guide, ESPN matches, an Xtream browser (live / movies / series) and a manage tab.
 use super::view::{col, row};
 use super::*;
-use gpui::{AnyElement, Div, ElementId, FontWeight, ObjectFit, Role, Stateful, SharedString, div, px, rgb, rgba, uniform_list};
+use gpui::{AnyElement, Div, ElementId, FontWeight, ObjectFit, Role, Stateful, SharedString, div, px, relative, rgb, rgba, uniform_list};
 use nuvio_iptv::adult;
 use nuvio_iptv::channels::{self as iptv_channels, Channel};
 use nuvio_iptv::epg::{self, EpgStore, EpgView};
@@ -71,6 +71,10 @@ pub(crate) struct State {
     pub guide: Option<EpgView>,
     pub guide_loading: bool,
     pub guide_error: Option<String>,
+    /// Portal guides loaded this run, by portal id, for the channel list and guide panel.
+    pub live_guides: HashMap<String, Arc<crate::services::iptv::LiveGuide>>,
+    /// Set by the guide refresh button to bypass the saved guide once.
+    pub guide_refresh: bool,
     pub matches: Vec<Match>,
     pub matches_loading: bool,
     pub matches_loaded: bool,
@@ -163,6 +167,8 @@ impl Default for State {
             guide: None,
             guide_loading: false,
             guide_error: None,
+            live_guides: HashMap::new(),
+            guide_refresh: false,
             matches: Vec::new(),
             matches_loading: false,
             matches_loaded: false,
@@ -899,7 +905,97 @@ fn open_guide(v: &mut Player, channel: Channel, cx: &mut Context<Player>) {
         cx.notify();
         return;
     }
-    if channel.url.is_some() && (channel.key.starts_with("m3u:") || channel.key.starts_with("xtream:")) {
+    if channel.key.starts_with("xtream:") {
+        let portal_id = channel
+            .addon_id
+            .strip_prefix("xtream:")
+            .unwrap_or_default()
+            .to_string();
+        if !a.live_tv.guide_refresh
+            && let Some(guide) = a.live_tv.live_guides.get(&portal_id).cloned()
+        {
+            let programs = guide.programs(&channel.name, now);
+            if !programs.is_empty() {
+                let view = a.live_tv.epg.update(&channel.key, programs, now);
+                a.live_tv.guide = Some(view);
+                a.live_tv.guide_loading = false;
+                a.live_tv.guide_error = None;
+                cx.notify();
+                return;
+            }
+        }
+        let Some(data) = a.data.clone() else { return };
+        let force = std::mem::take(&mut a.live_tv.guide_refresh);
+        a.live_tv.guide = None;
+        a.live_tv.guide_loading = true;
+        a.live_tv.guide_error = None;
+        let key = channel.key.clone();
+        let portal = Some(portal_id);
+        let channel_clone = channel.clone();
+        let work = rt().spawn(async move {
+            let http = data.iptv_http()?;
+            data.xtream_guide_for_channel(&http, &channel_clone, force).await
+        });
+        cx.spawn(async move |this, cx| {
+            let done = work.await;
+            let _ = this.update(cx, |v, cx| {
+                let Some(a) = v.desktop.as_mut() else { return };
+                let selected_matches = a.live_tv.selected.as_deref() == Some(key.as_str());
+                match done {
+                    Ok(Ok((guide, programs))) => {
+                        if let Some(portal_id) = portal {
+                            a.live_tv.live_guides.insert(portal_id.clone(), guide.clone());
+                            if selected_matches {
+                                a.live_tv.guide_loading = false;
+                                a.live_tv.guide_error = None;
+                                let now = now_ms();
+                                let view = a.live_tv.epg.update(&key, programs, now);
+                                a.live_tv.guide = Some(view);
+                            } else if let Some(selected) = a.live_tv.selected.clone()
+                                && let Some(selected_channel) = a
+                                    .live_tv
+                                    .channels
+                                    .iter()
+                                    .find(|channel| channel.key == selected)
+                                    .cloned()
+                                && selected_channel.addon_id.strip_prefix("xtream:")
+                                    == Some(portal_id.as_str())
+                            {
+                                let now = now_ms();
+                                let programs = guide.programs(&selected_channel.name, now);
+                                let view = a.live_tv.epg.update(&selected, programs, now);
+                                a.live_tv.guide = Some(view);
+                                a.live_tv.guide_loading = false;
+                                a.live_tv.guide_error = None;
+                            }
+                        } else if selected_matches {
+                            a.live_tv.guide_loading = false;
+                            let now = now_ms();
+                            let view = a.live_tv.epg.update(&key, programs, now);
+                            a.live_tv.guide = Some(view);
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        if selected_matches {
+                            a.live_tv.guide_loading = false;
+                            a.live_tv.guide_error = Some(error);
+                        }
+                    }
+                    Err(_) => {
+                        if selected_matches {
+                            a.live_tv.guide_loading = false;
+                            a.live_tv.guide_error = Some("The guide did not load.".into());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+        return;
+    }
+    if channel.url.is_some() && channel.key.starts_with("m3u:") {
         a.live_tv.guide = Some(EpgView {
             now_ms: now,
             programs: Vec::new(),
@@ -1432,6 +1528,7 @@ fn remove_portal(v: &mut Player, id: &str, cx: &mut Context<Player>) {
             a.live_tv.series = None;
         }
         a.live_tv.epg.clear();
+    a.live_tv.live_guides.clear();
         reload(v, cx);
     }
     cx.notify();
@@ -2072,15 +2169,21 @@ fn channel_guide_label(a: &Desktop, channel: &Channel, now: i64, cx: &Context<Pl
         if state.guide_loading {
             return text(cx, "live_tv_guide_loading", "Loading guide…").to_string();
         }
-        if let Some(view) = &state.guide {
-            if let Some(current) = view
+        if state.guide_error.is_none()
+            && let Some(view) = &state.guide
+            && let Some(current) = view
                 .programs
                 .iter()
                 .find(|program| program.start_ms <= now && now < program.end_ms)
-            {
-                return current.title.clone();
-            }
+        {
+            return current.title.clone();
         }
+    }
+    if let Some(portal_id) = channel.addon_id.strip_prefix("xtream:")
+        && let Some(guide) = state.live_guides.get(portal_id)
+        && let Some(current) = guide.current(&channel.name, now)
+    {
+        return current.title.clone();
     }
     text(cx, "live_tv_no_guide", "No guide").to_string()
 }
@@ -2701,7 +2804,14 @@ fn guide_panel(a: &Desktop, selected: Option<&Channel>, cx: &Context<Player>) ->
         .child(pane_heading(channel.name.clone()))
         .child(pill("ltv-guide-reload", "↻", false, cx, move |v, cx| {
             let key = channel_clone.key.clone();
-            v.app().live_tv.epg.forget(&key);
+            {
+                let state = &mut v.app().live_tv;
+                state.epg.forget(&key);
+                if let Some(portal_id) = channel_clone.addon_id.strip_prefix("xtream:") {
+                    state.live_guides.remove(portal_id);
+                    state.guide_refresh = true;
+                }
+            }
             open_guide(v, channel_clone.clone(), cx);
         }));
     let body: AnyElement = if state.guide_loading {
@@ -2709,59 +2819,152 @@ fn guide_panel(a: &Desktop, selected: Option<&Channel>, cx: &Context<Player>) ->
     } else if let Some(error) = &state.guide_error {
         error_note(error.clone()).into_any_element()
     } else if let Some(view) = &state.guide {
-        if view.programs.is_empty() {
+        let now = now_ms();
+        let current = view
+            .programs
+            .iter()
+            .find(|program| program.start_ms <= now && now < program.end_ms);
+        let upcoming: Vec<&epg::Program> = view
+            .programs
+            .iter()
+            .filter(|program| program.start_ms > now)
+            .take(24)
+            .collect();
+        if current.is_none() && upcoming.is_empty() {
             muted_text(text(cx, "live_tv_guide_empty", "No guide is available for this channel."))
                 .into_any_element()
         } else {
-            let now = now_ms();
-            col()
-                .w_full()
-                .gap(px(6.))
-                .children(view.programs.iter().map(|program| {
-                    let live = program.start_ms <= now && now < program.end_ms;
+            let mut list = col().w_full().gap(px(8.));
+            if let Some(program) = current {
+                let span = (program.end_ms - program.start_ms).max(1) as f32;
+                let progress = ((now - program.start_ms) as f32 / span).clamp(0.0, 1.0);
+                let minutes_left = ((program.end_ms - now) as f32 / 60_000.0).ceil().max(0.0) as i64;
+                list = list.child(
                     col()
                         .w_full()
-                        .gap(px(2.))
-                        .p(px(10.))
-                        .rounded(px(9.))
-                        .bg(if live { rgba(0x1d4ed84d) } else { rgba(CARD) })
+                        .gap(px(6.))
+                        .p(px(12.))
+                        .rounded(px(10.))
+                        .bg(rgba(0x1d4ed84d))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(0x8ab4ff))
+                                .child(text(cx, "live_tv_on_now", "ON NOW")),
+                        )
                         .child(
                             row()
+                                .w_full()
+                                .justify_between()
                                 .gap(px(8.))
                                 .when(is_rtl, |r| r.flex_row_reverse())
                                 .child(
-                                    div().text_size(px(12.)).text_color(rgb(MUTED_COLOR)).child(format!(
-                                        "{} – {}",
-                                        clock(program.start_ms),
-                                        clock(program.end_ms)
-                                    )),
-                                )
-                                .when(live, |row| {
-                                    row.child(
-                                        div()
-                                            .px(px(6.))
-                                            .rounded(px(5.))
-                                            .bg(rgb(ACCENT))
-                                            .text_size(px(10.5))
-                                            .child(text(cx, "live_tv_now", "Now")),
-                                    )
-                                })
-                                .child(
                                     div()
                                         .min_w_0()
-                                        .truncate()
-                                        .text_size(px(13.))
+                                        .flex_1()
+                                        .text_size(px(15.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(program.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(MUTED_COLOR))
+                                        .child(format!(
+                                            "{} - {}",
+                                            clock(program.start_ms),
+                                            clock(program.end_ms)
+                                        )),
+                                ),
+                        )
+                        .child(
+                            row()
+                                .w_full()
+                                .gap(px(8.))
+                                .items_center()
+                                .when(is_rtl, |r| r.flex_row_reverse())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h(px(4.))
+                                        .rounded_full()
+                                        .overflow_hidden()
+                                        .bg(rgba(0xffffff2e))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(progress))
+                                                .rounded_full()
+                                                .bg(rgb(ACCENT)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(MUTED_COLOR))
+                                        .child(format!(
+                                            "{} {}",
+                                            minutes_left,
+                                            text(cx, "live_tv_min_left", "min left")
+                                        )),
                                 ),
                         )
                         .when_some(program.description.clone(), |col, description| {
                             col.child(
-                                div().text_size(px(11.5)).text_color(rgb(MUTED_COLOR)).child(description),
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(MUTED_COLOR))
+                                    .child(description),
                             )
-                        })
-                }))
-                .into_any_element()
+                        }),
+                );
+            }
+            if !upcoming.is_empty() {
+                list = list.child(
+                    div()
+                        .mt(px(4.))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(MUTED_COLOR))
+                        .child(text(cx, "live_tv_up_next", "UP NEXT")),
+                );
+                list = list.children(upcoming.into_iter().map(|program| {
+                    row()
+                        .w_full()
+                        .gap(px(10.))
+                        .items_center()
+                        .p(px(9.))
+                        .rounded(px(8.))
+                        .bg(rgba(CARD))
+                        .when(is_rtl, |r| r.flex_row_reverse())
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(92.))
+                                .text_size(px(11.5))
+                                .text_color(rgb(MUTED_COLOR))
+                                .child(format!(
+                                    "{} - {}",
+                                    clock(program.start_ms),
+                                    clock(program.end_ms)
+                                )),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(program.title.clone()),
+                        )
+                }));
+            }
+            list.into_any_element()
         }
     } else {
         muted_text(text(cx, "live_tv_guide_empty", "No guide is available for this channel."))
