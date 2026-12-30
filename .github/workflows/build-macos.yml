@@ -9,10 +9,10 @@ on:
         default: both
         required: true
       arch:
-        description: Apple Silicon, Intel or both, each on a Mac of its own
+        description: Apple Silicon
         type: choice
-        options: [both, arm64, x86_64]
-        default: both
+        options: [arm64]
+        default: arm64
         required: true
       verify:
         description: Check window launch and decode generated media with the included player
@@ -40,7 +40,7 @@ jobs:
       max-parallel: 1
       matrix:
         arch: ${{ fromJSON(inputs.arch == 'both' && '["arm64", "x86_64"]' || format('["{0}"]', inputs.arch)) }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-26' || 'macos-15-intel' }}
     # An Intel runner takes about twice as long.
     timeout-minutes: 200
     env:
