@@ -581,29 +581,38 @@ impl BuiltInUsenetService {
             ..found
         };
         let mut attempts = Vec::new();
-        if protocol::is_id_search(&url) {
-            attempts.push(by_title.clone());
-        }
+        let mut tried: Vec<String> = Vec::new();
+        let mut push_attempt = |title: Option<String>, request: UsenetSearchRequest| {
+            let key = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .map(str::to_lowercase);
+            if let Some(key) = &key {
+                if tried.contains(key) {
+                    return;
+                }
+                tried.push(key.clone());
+            }
+            attempts.push(request);
+        };
+        // A title-based first search still needs the general fallback for indexers such as
+        // NZBAtlas, which answer nothing on movie/tvsearch but index their releases in `search`.
+        push_attempt(by_title.title.clone(), by_title.clone());
         // Indexers search Latin text; an original title in another script would find nothing.
-        let mut tried: Vec<String> = [&by_title.title, &by_title.original_title]
-            .into_iter()
-            .flatten()
-            .map(|title| title.trim().to_lowercase())
-            .filter(|title| !title.is_empty())
-            .collect();
         if let Some(original) = by_title
             .original_title
             .clone()
             .filter(|title| protocol::has_latin_letter(title))
         {
-            if !tried.contains(&original.trim().to_lowercase()) {
-                tried.push(original.trim().to_lowercase());
-            }
-            attempts.push(UsenetSearchRequest {
-                title: Some(original),
-                original_title: by_title.title.clone(),
-                ..by_title.clone()
-            });
+            push_attempt(
+                Some(original.clone()),
+                UsenetSearchRequest {
+                    title: Some(original),
+                    original_title: by_title.title.clone(),
+                    ..by_title.clone()
+                },
+            );
         }
         // TMDB-first aliases and local Arabic/Franco spellings (other_titles), in order, limited
         // to a few Latin queries so one search never floods every indexer.
@@ -614,40 +623,39 @@ impl BuiltInUsenetService {
             .filter(|alias| protocol::has_latin_letter(alias))
             .take(8)
         {
-            let key = alias.trim().to_lowercase();
-            if key.is_empty() || tried.contains(&key) {
-                continue;
-            }
-            tried.push(key);
-            attempts.push(UsenetSearchRequest {
-                title: Some(alias.clone()),
-                original_title: by_title.title.clone(),
-                ..by_title.clone()
-            });
-        }
-        for attempt in &attempts {
-            if !matches!(
-                protocol::search_url(indexer, attempt, caps, 0, false),
-                Ok(Some(_))
-            ) {
-                continue;
-            }
-            let found = match self.client.search(indexer, attempt, caps, results).await {
-                Ok(found) => match check {
-                    Some(check) => check(found),
-                    None => found,
+            push_attempt(
+                Some(alias.clone()),
+                UsenetSearchRequest {
+                    title: Some(alias.clone()),
+                    original_title: by_title.title.clone(),
+                    ..by_title.clone()
                 },
-                Err(error @ NewznabError::Cooldown(_)) => return Err(error),
-                // The first search succeeded; a failed later attempt only means nothing more was found.
-                Err(_) => continue,
-            };
-            if !found.is_empty() {
-                return Ok(Some(found));
-            }
+            );
         }
-        // Some indexers accept `q` on tvsearch/movie but answer nothing there; their general
-        // search still indexes the releases by title.
+        drop(push_attempt);
         for attempt in &attempts {
+            // Try both routes for this title before moving to another spelling: doing every
+            // movie/tvsearch first made foreign titles wait through all aliases on indexers that
+            // only answer a general search.
+            let attempt_url = match protocol::search_url(indexer, attempt, caps, 0, false) {
+                Ok(Some(attempt_url)) => Some(attempt_url),
+                Err(_) => None,
+                Ok(None) => None,
+            };
+            if attempt_url.filter(|attempt_url| *attempt_url != url).is_some() {
+                let found = match self.client.search(indexer, attempt, caps, results).await {
+                    Ok(found) => match check {
+                        Some(check) => check(found),
+                        None => found,
+                    },
+                    Err(error @ NewznabError::Cooldown(_)) => return Err(error),
+                    // The first search succeeded; a failed later attempt only means nothing more was found.
+                    Err(_) => Vec::new(),
+                };
+                if !found.is_empty() {
+                    return Ok(Some(found));
+                }
+            }
             if !matches!(
                 protocol::search_url_general(indexer, attempt, caps, 0),
                 Ok(Some(_))

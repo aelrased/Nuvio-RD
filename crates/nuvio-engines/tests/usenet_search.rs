@@ -51,6 +51,8 @@ impl UsenetMetadataSource for StubMetadata {
                 imdb_id,
                 tmdb_id: Some("1".into()),
                 title: Some("Test Movie".into()),
+                original_title: Some("Original Movie".into()),
+                other_titles: Some(vec!["Alias One".into(), "Alias Two".into()]),
                 year: Some(2020),
                 ..Default::default()
             })
@@ -263,4 +265,51 @@ fn the_stream_formatter_names_and_describes_results_when_switched_on() {
     assert_eq!(formatted.name.as_deref(), Some("2160p Usenet"));
     assert_eq!(formatted.description.as_deref(), Some("GRP"));
     assert_eq!(formatted.title, usual.title);
+}
+
+#[test]
+fn foreign_title_uses_general_search_without_trying_every_alias_first() {
+    const GENERAL_CAPS: &str = r#"<caps><limits max="2"/><searching><search available="yes"/>
+<tv-search available="yes" supportedParams="q,season,ep"/>
+<movie-search available="yes" supportedParams="q"/></searching></caps>"#;
+    let release = item("Test.Movie.2020.2160p.WEB-DL.DDP5.1.H.265-GRP", 1);
+    let indexer = FakeIndexer::start(Arc::new(move |target: &str| {
+        if target.contains("t=caps") {
+            (200, vec![], GENERAL_CAPS.into())
+        } else if target.contains("t=search") && target.contains("Test") {
+            (200, vec![], page(std::slice::from_ref(&release), 1))
+        } else {
+            (200, vec![], page(&[], 0))
+        }
+    }));
+    let runtime = runtime();
+    let service = service(
+        Arc::new(AtomicI64::new(1_700_000_000_000)),
+        runtime.handle().clone(),
+    );
+    let config = config(vec![indexer.indexer()]);
+    let mut updates = Vec::new();
+    runtime.block_on(async {
+        service
+            .search(&config, &params(), &mut |update| updates.push(update))
+            .await;
+    });
+    let last = updates
+        .iter()
+        .rev()
+        .find_map(|update| update.group.as_ref())
+        .unwrap();
+    assert_eq!(last.streams.len(), 1);
+    assert_eq!(
+        last.streams[0].title.as_deref(),
+        Some("Test.Movie.2020.2160p.WEB-DL.DDP5.1.H.265-GRP")
+    );
+    assert!(indexer.count("t=search") >= 1);
+    // caps + the first movie search + one general search; the title that the first search used
+    // is not sent to movie-search again, and the aliases are never reached.
+    assert!(
+        indexer.requests.lock().unwrap().len() <= 3,
+        "requests: {:?}",
+        indexer.requests.lock().unwrap()
+    );
 }
