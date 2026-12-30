@@ -57,12 +57,12 @@ for given in "$@"; do
     *.flatpak)
       echo "== ${file##*/}"
       flatpak install --user --noninteractive -y "$file"
-      flatpak run --user --command=sh io.github.haaihond.NuvioRs -euc '
+      flatpak run --user --command=sh io.github.aelrased.NuvioRd -euc '
         nuvio-rd --help | grep "^nuvio-rd"
         for file in /app/lib/libmpv.so.2 /app/lib/nuvio-rd/nuvio-rd; do
           if ldd "$file" | grep "not found"; then exit 1; fi
         done'
-      flatpak uninstall --user --noninteractive -y io.github.haaihond.NuvioRs ;;
+      flatpak uninstall --user --noninteractive -y io.github.aelrased.NuvioRd ;;
     *) echo "Not a package that is tried here: $file" >&2; exit 2 ;;
   esac
 done

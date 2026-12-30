@@ -22,8 +22,8 @@ test -z "$(find "$base/control" -mindepth 1 ! -name control -print -quit)"
 app="$root/usr/bin/nuvio-rd"
 cmp "$input" "$app"
 test -x "$app"
-entry="$root/usr/share/applications/io.github.haaihond.NuvioRs.desktop"
-test -f "$root/usr/share/icons/hicolor/512x512/apps/io.github.haaihond.NuvioRs.png"
+entry="$root/usr/share/applications/io.github.aelrased.NuvioRd.desktop"
+test -f "$root/usr/share/icons/hicolor/512x512/apps/io.github.aelrased.NuvioRd.png"
 test -s "$root/usr/share/doc/nuvio-rd/copyright"
 desktop-file-validate "$root"/usr/share/applications/*.desktop
 grep -Fxq 'Name=Nuvio RD' "$entry"
@@ -32,7 +32,7 @@ test "$(cat "$root/usr/lib/nuvio-rd/package")" = deb
 # One link, which leads to the program, and nothing outside of the app's own places.
 test "$(find "$root" -type l)" = "$app"
 test "$(readlink "$app")" = ../lib/nuvio-rd/nuvio-rd
-name=io.github.haaihond.NuvioRs
+name=io.github.aelrased.NuvioRd
 test -z "$(find "$root" -type f ! -path "$root/usr/lib/nuvio-rd/*" ! -path "$root/usr/share/doc/nuvio-rd/*" \
   ! -path "$root/usr/share/applications/$name.desktop" ! -path "$root/usr/share/applications/$name.url.desktop" \
   ! -path "$root/usr/share/icons/hicolor/512x512/apps/$name.png" \

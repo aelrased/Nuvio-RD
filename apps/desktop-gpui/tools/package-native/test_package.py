@@ -88,7 +88,7 @@ class PackagingMetadata(unittest.TestCase):
         self.assertIn('!define MUI_UNICON "icon.ico"', self.script)
         self.assertIn(r'"DisplayIcon" "$INSTDIR\icon.ico"', self.script)
         self.assertIn(r'"$INSTDIR\Nuvio RD.exe" "" "$INSTDIR\icon.ico"', self.script)
-        self.assertIn("io.github.haaihond.NuvioRs", self.script)
+        self.assertIn("io.github.aelrased.NuvioRd", self.script)
 
     def test_windows_opt_in_scheme_and_quoted_executable(self):
         self.args.enable_protocol = True
@@ -250,7 +250,7 @@ class PackagingMetadata(unittest.TestCase):
         self.assertEqual(bundle.name, "Nuvio RD.app")
         contents = bundle / "Contents"
         info = plistlib.loads((contents / "Info.plist").read_bytes())
-        self.assertEqual(info["CFBundleIdentifier"], "io.github.haaihond.NuvioRs")
+        self.assertEqual(info["CFBundleIdentifier"], "io.github.aelrased.NuvioRd")
         self.assertEqual(info["CFBundleShortVersionString"], "0.1.0")
         self.assertEqual(info["CFBundleVersion"], "0.1.0b1")
         for key in ("CFBundleName", "CFBundleDisplayName", "CFBundleExecutable"):

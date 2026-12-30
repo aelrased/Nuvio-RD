@@ -3,7 +3,7 @@
 `apps/desktop-gpui/tools/package-native/package.py` assembles an explicitly selected,
 already-built binary. It does not invoke Cargo, fetch dependencies, upload packages, touch
 running app settings, or register itself on the packaging host. Its default output contains
-no URL association. The installed name is **Nuvio RD**. The app ID is `io.github.haaihond.NuvioRs`.
+no URL association. The installed name is **Nuvio RD**. The app ID is `io.github.aelrased.NuvioRd`.
 Cargo still builds the `nuvio-gpui` target. Packaging installs `nuvio-rd` on Linux,
 `Nuvio RD.exe` on Windows and `Nuvio RD.app` on macOS. Existing profile data and
 the optional `nuvio-gpui:` link scheme are unchanged. Earlier GPUI development

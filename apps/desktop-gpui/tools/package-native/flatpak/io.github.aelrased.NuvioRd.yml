@@ -1,6 +1,6 @@
 # The player and its libraries are built as in the official Flatpak
 # (NuvioMedia/NuvioDesktop, scripts/linux/nuvio-flatpak.yml at 7ecfd69ec). build.sh puts `payload` beside this file.
-id: io.github.haaihond.NuvioRs
+id: io.github.aelrased.NuvioRd
 runtime: org.gnome.Platform
 runtime-version: '50'
 sdk: org.gnome.Sdk

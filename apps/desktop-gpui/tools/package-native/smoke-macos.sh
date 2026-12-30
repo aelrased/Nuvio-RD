@@ -44,7 +44,7 @@ for p in "$1" "$1/Contents" "$1/Contents/MacOS" "$1/Contents/Info.plist" "$1/Con
     [ -e "$p" ] && [ ! -L "$p" ] || refuse 'invalid app bundle'
 done
 bin="$1/Contents/MacOS/Nuvio RD"
-[ -x "$bin" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist")" = io.github.haaihond.NuvioRs ] || refuse 'expected native GPUI bundle'
+[ -x "$bin" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist")" = io.github.aelrased.NuvioRd ] || refuse 'expected native GPUI bundle'
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$1/Contents/Info.plist")" = "Nuvio RD" ] || refuse 'unexpected bundle name'
 evidence="$(mktemp -d "$home/nuvio-gpui-smoke.XXXXXXXX")"
 echo "Local evidence: $evidence"

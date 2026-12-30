@@ -10,7 +10,7 @@ ENGINE="${ENGINE:-}"
 OUT="${OUT:-$ROOT/dist}"
 TOOL="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
 ICON="$ROOT/apps/desktop-gpui/assets/icons/icon.png"
-APP_ID="io.github.haaihond.NuvioRs"
+APP_ID="io.github.aelrased.NuvioRd"
 
 [[ -x "$BIN" ]] || { echo "error: Nuvio RD binary not found: $BIN" >&2; exit 1; }
 [[ -f "$ICON" ]] || { echo "error: icon not found: $ICON" >&2; exit 1; }

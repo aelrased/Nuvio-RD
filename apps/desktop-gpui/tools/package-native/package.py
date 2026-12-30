@@ -19,7 +19,7 @@ import linux_packages
 ROOT = Path(__file__).resolve().parents[4]
 ICONS = ROOT / "apps/desktop-gpui/assets/icons"
 VERSION = tomllib.loads((ROOT / "apps/desktop-gpui/Cargo.toml").read_text())["package"]["version"]
-APP = "io.github.haaihond.NuvioRs"
+APP = "io.github.aelrased.NuvioRd"
 SCHEME = "nuvio-gpui"
 NAME = "Nuvio RD"
 

@@ -8,7 +8,7 @@ if (( $# != 2 )); then
   exit 2
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd)
-id=io.github.haaihond.NuvioRs
+id=io.github.aelrased.NuvioRd
 tree=$(realpath -e -- "$1")
 output=$(realpath -m -- "$2")
 if [[ $output != *.flatpak || -e $output ]]; then

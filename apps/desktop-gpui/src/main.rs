@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 const TITLE: &str = "Nuvio RD";
 /// What a Linux desktop knows the window by, and the name of its entry in the menu.
-const APP_ID: &str = "io.github.haaihond.NuvioRs";
+const APP_ID: &str = "io.github.aelrased.NuvioRd";
 /// How long the player's controls stay after the last sign of the pointer.
 const SHOWN: Duration = Duration::from_millis(3_500);
 

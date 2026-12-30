@@ -13,7 +13,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.haaihond.NuvioRs'
+$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.aelrased.NuvioRd'
 $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Nuvio RD.lnk'
 $exe = Join-Path $Folder 'Nuvio RD.exe'
 $Installer = (Resolve-Path -LiteralPath $Installer).Path

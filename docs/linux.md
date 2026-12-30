@@ -30,7 +30,7 @@ minimize the main window and press `P` in the video window to return.
 On X11 and XWayland, Nuvio asks the window manager to keep the video above
 normal windows. On native Wayland, the compositor controls stacking. Use
 your desktop's **Always on Top** action or a window rule matching the app ID
-`io.github.haaihond.NuvioRs.PiP`. For example, on Sway you can add this rule
+`io.github.aelrased.NuvioRd.PiP`. For example, on Sway you can add this rule
 to float the video and keep it visible across workspaces.
 
 ```text
