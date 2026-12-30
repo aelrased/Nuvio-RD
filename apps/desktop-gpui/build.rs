@@ -30,9 +30,29 @@ fn windows_runtime() {
     }
 }
 
+/// The view under the window that libmpv draws the player's picture into.
+fn macos_video() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+    let source = "native/macos/video_layer.m";
+    println!("cargo:rerun-if-changed={source}");
+    cc::Build::new()
+        .file(source)
+        .flag("-fobjc-arc")
+        .flag("-Wno-deprecated-declarations")
+        .compile("nuvio_video_layer");
+    // The bundled libmpv and its companions lie beside the program.
+    println!("cargo:rustc-link-arg-bins=-Wl,-rpath,@executable_path");
+    for framework in ["Cocoa", "IOKit", "OpenGL", "QuartzCore"] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+}
+
 fn main() {
     windows_resources();
     windows_runtime();
+    macos_video();
     // Build scripts can be reused by Cargo across worktrees. Read resources from the
     // crate being built at execution time, not the crate which compiled this helper.
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));

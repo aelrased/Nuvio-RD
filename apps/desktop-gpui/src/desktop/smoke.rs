@@ -425,8 +425,10 @@ fn real_desktop_routes() {
     });
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
         .unwrap();
+    // The banner has the poster in a size of its own, which may come after the one of the row below.
+    let banner = format!("{}/poster.png", clips.base);
     wait(&mut app, win, "guarded poster fetch/decode", |v| {
-        v.desktop.as_ref().unwrap().artwork.has_image()
+        v.desktop.as_ref().unwrap().artwork.has_variant(&banner, 1920)
     });
     // Paired captures compare the settled state, not the first transparent animation frame.
     app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
@@ -1590,8 +1592,19 @@ fn real_desktop_auth_focus_mask_and_fullscreen() {
         })
         .unwrap();
     }
+    // Password still has the focus. With a wider font the text above takes another line, and what is
+    // below it moves down: Sign Up keeps its distance from the field.
+    let password = app
+        .update_window(win.into(), |root, w, cx| {
+            w.draw(cx).clear(cx);
+            let player = root.downcast::<Player>().ok().unwrap();
+            let a = player.read(cx).desktop.as_ref().unwrap();
+            assert_eq!(a.fields.focus, Some(Field::Password));
+            a.spatial.focused_center(w).expect("Password is on the page")
+        })
+        .unwrap();
     click(&mut app, win, 547., 107.);
-    click(&mut app, win, 876., 337.);
+    click(&mut app, win, 876., f32::from(password.y) + 135.);
     wait(&mut app, win, "mouse selected Sign Up without submission", |v| {
         v.desktop.as_ref().is_some_and(|d| d.signup && !d.loading)
     });

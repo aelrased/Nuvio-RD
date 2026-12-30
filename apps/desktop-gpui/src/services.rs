@@ -131,13 +131,13 @@ impl Host {
         dns::apply_at_startup(&root);
         let cache = dirs::cache_dir().map(|cache| app_dir(&cache, HostOs::current()));
         let protection = nuvio_secret_store::prepare_os_storage(&root, cache.as_deref()).map_err(err)?;
-        Self::configured_with_protection(
-            &root,
+        // Keep both public settings as contiguous strings for the post-link check in
+        // build-official-account.py. Optimized Intel Mac builds can split literal copies.
+        let (url, key) = std::hint::black_box((
             option_env!("SUPABASE_URL").unwrap_or(""),
             option_env!("SUPABASE_ANON_KEY").unwrap_or(""),
-            protection,
-            cache,
-        )
+        ));
+        Self::configured_with_protection(&root, url, key, protection, cache)
     }
     #[cfg(all(test, feature = "offscreen-fixtures"))]
     pub(crate) fn configured(root: &Path, url: &str, key: &str) -> Result<Self> {

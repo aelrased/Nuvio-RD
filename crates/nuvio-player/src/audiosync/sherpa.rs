@@ -308,9 +308,13 @@ static RUNTIME_DIR: OnceLock<PathBuf> = OnceLock::new();
 const C_API: &str = "libsherpa-onnx-c-api.so";
 #[cfg(target_os = "linux")]
 const DEPENDENCIES: &[&str] = &["libonnxruntime.so"];
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+const C_API: &str = "libsherpa-onnx-c-api.dylib";
+#[cfg(target_os = "macos")]
+const DEPENDENCIES: &[&str] = &["libonnxruntime.dylib"];
+#[cfg(windows)]
 const C_API: &str = "sherpa-onnx-c-api.dll";
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 const DEPENDENCIES: &[&str] = &["onnxruntime.dll", "onnxruntime_providers_shared.dll"];
 
 pub fn configure_runtime_dir(dir: PathBuf) {
@@ -319,29 +323,29 @@ pub fn configure_runtime_dir(dir: PathBuf) {
     }
 }
 
-/// Debug-only override of the Linux sherpa-onnx runtime directory. It loads native libraries
+/// Debug-only override of the Linux and macOS sherpa-onnx runtime directory. It loads native libraries
 /// into the app, so release builds ignore it like `NUVIO_LIBMPV_PATH` (RSEC-03) and use only the
 /// packaged `audiosync-runtime` directory ([`configure_runtime_dir`]).
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 pub const RUNTIME_DIR_ENV: &str = "NUVIO_SHERPA_RUNTIME_DIR";
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 fn runtime_dir_override() -> Option<PathBuf> {
     crate::mpv_ffi::path_override(crate::mpv_ffi::READS_PATH_OVERRIDES, RUNTIME_DIR_ENV)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 fn runtime_library_dir() -> Result<PathBuf, String> {
     // Like the packaged resource path, the explicit override must identify a trusted
     // directory, never a relative path resolved against the process working directory.
     let dir = runtime_dir_override()
         .or_else(|| RUNTIME_DIR.get().cloned())
         .ok_or("AudioSync runtime not configured")?;
-    check_linux_runtime_dir(dir)
+    check_runtime_dir(dir)
 }
 
-#[cfg(target_os = "linux")]
-fn check_linux_runtime_dir(dir: PathBuf) -> Result<PathBuf, String> {
+#[cfg(not(windows))]
+fn check_runtime_dir(dir: PathBuf) -> Result<PathBuf, String> {
     if !dir.is_absolute() {
         return Err(format!("{RUNTIME_DIR_ENV} must be an absolute path"));
     }
@@ -353,21 +357,21 @@ fn check_linux_runtime_dir(dir: PathBuf) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Check the optional Linux files without mapping the ASR libraries on every startup.
+/// Check the optional files of Linux and macOS without mapping the ASR libraries on every startup.
 /// Once loaded, retain any ABI or dependency failure until restart.
 pub fn runtime_available() -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     {
         API.get()
             .map_or_else(|| runtime_library_dir().is_ok(), Result::is_ok)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
         true
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 fn runtime_library_dir() -> Result<PathBuf, String> {
     if let Some(dir) = RUNTIME_DIR.get() {
         return Ok(dir.clone());
@@ -398,10 +402,10 @@ fn load_api() -> Result<SherpaApi, String> {
         libraries.push(load(name)?);
     }
     let c_api = load(C_API)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     {
         // The hand-written repr(C) layouts above are specific to this version.
-        // Unlike the checked Windows bundle, Linux libraries can be user supplied.
+        // Unlike the checked Windows bundle, these libraries can be user supplied.
         let version: unsafe extern "C" fn() -> *const c_char =
             unsafe { symbol(&c_api, b"SherpaOnnxGetVersionStr\0") }?;
         let version = unsafe { version() };
@@ -701,22 +705,20 @@ impl AudioSyncRecognizers for DesktopAudioSyncRecognizers {
 
 #[cfg(test)]
 mod tests {
-    // Every test below is Windows or Linux only.
-    #[cfg(any(windows, target_os = "linux"))]
     use super::*;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     #[test]
-    fn linux_requires_absolute_complete_runtime() {
-        let relative = check_linux_runtime_dir(PathBuf::from("audiosync-runtime")).unwrap_err();
+    fn requires_absolute_complete_runtime() {
+        let relative = check_runtime_dir(PathBuf::from("audiosync-runtime")).unwrap_err();
         assert!(relative.contains("absolute"));
-        let missing = check_linux_runtime_dir(PathBuf::from("/dev/null/audiosync")).unwrap_err();
-        assert!(missing.contains("libonnxruntime.so"));
+        let missing = check_runtime_dir(PathBuf::from("/dev/null/audiosync")).unwrap_err();
+        assert!(missing.contains("libonnxruntime."));
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(unix, target_pointer_width = "64"))]
     #[test]
-    fn linux_x64_layout_matches_sherpa_1_13_8_c_header() {
+    fn unix_64_bit_layout_matches_sherpa_1_13_8_c_header() {
         use std::mem::{offset_of, size_of};
         assert_eq!(size_of::<SherpaOnnxOfflineModelConfig>(), 504);
         assert_eq!(size_of::<SherpaOnnxOfflineRecognizerConfig>(), 608);
@@ -730,10 +732,10 @@ mod tests {
         assert_eq!(offset_of!(SherpaOnnxOfflineRecognizerResult, tokens_arr), 32);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     #[test]
     #[ignore = "set NUVIO_SHERPA_RUNTIME_DIR to the trusted sherpa-onnx 1.13.8 lib directory"]
-    fn linux_runtime_loads_offline_symbols() {
+    fn given_runtime_loads_offline_symbols() {
         assert!(runtime_dir_override().is_some());
         let api = runtime_api();
         assert!(api.is_ok(), "{:?}", api.err());
@@ -756,7 +758,6 @@ mod tests {
         }
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
     fn assert_invalid_model_paths() {
         let files = RecognizerFiles {
             encoder: "missing-encoder.onnx".to_string(),

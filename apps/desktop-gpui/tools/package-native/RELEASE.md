@@ -11,10 +11,10 @@ python3 apps/desktop-gpui/tools/package-native/stage_release.py \
   /built/nuvio-rd_0.1.0-beta.1_amd64.deb
 ```
 
-You can add native Windows and macOS packages to the same command or stage only
-one platform. The output must not already exist. It contains unchanged installer
+You can add the RPM, the AppImage with its `.zsync` file, the Flatpak and the native
+Windows and macOS packages to the same command, or stage only one platform. The output must not already exist. It contains unchanged installer
 bytes, `SHA256SUMS`, and `gpui-release.json` (schema version, product/version,
-platform, architecture, filename, length, SHA-256). This command checks filenames
+platform, architecture, format, filename, length, SHA-256). This command checks filenames
 and versions, not package contents, authenticity, publisher identity or platform
 signatures. Checksums are for copy/inventory verification, not a trust root.
 The JSON is local inventory, not an update feed. A run does not create tags, sign,

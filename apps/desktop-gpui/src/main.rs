@@ -147,7 +147,10 @@ fn main() -> std::process::ExitCode {
         cx.activate(true);
     });
     #[cfg(target_os = "linux")]
-    player::settle();
+    {
+        player::settle();
+        gpui_renderer_wgpu::settle::settle(std::time::Duration::from_secs(1));
+    }
     desktop::settle_accounts();
     failed.exit_code()
 }
@@ -446,6 +449,10 @@ impl Player {
             } else {
                 v.focus.focus(window, cx)
             }
+            // GPUI draws nothing for a focus restored here. Until something else does, the drawn
+            // frame still has the focus of the control that is gone, and a click that leaves the
+            // page before that is not told as a loss: the keyboard would then reach nothing.
+            window.on_next_frame(|window, _| window.refresh());
         })
         .detach();
         cx.on_app_quit(|view, _| {
@@ -1055,7 +1062,15 @@ impl Player {
                     px(floating::PIP_MIN_WIDTH as f32),
                     px(floating::PIP_MIN_HEIGHT as f32),
                 )),
-                kind: WindowKind::Floating,
+                // Linux parents floating windows to the active window and can minimize both.
+                // Keep the floating hint on tiling compositors that don't support minimizing.
+                kind: if cfg!(target_os = "linux") && parent.window_controls().minimize {
+                    WindowKind::Normal
+                } else {
+                    WindowKind::Floating
+                },
+                #[cfg(target_os = "linux")]
+                app_id: Some(floating::APP_ID.into()),
                 display_id,
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some(title.into()),

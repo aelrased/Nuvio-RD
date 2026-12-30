@@ -24,13 +24,13 @@ the decoder with MSYS2 mpv.
 
 Both workflows default to `dist` with sign-in enabled on `main`. Choose
 `release` for a faster build. Turn off `account` to use a local profile only.
-Selecting `both` packages the same executable in both formats.
+Selecting `all` or `both` packages the same executable in every format.
 
-- [Build Linux](linux.md#verify-a-build) can produce a [Debian package](gpui/native-packaging/README.md#debian-linux)
-  that declares system dependencies including libmpv.
-- [Build macOS](../.github/workflows/build-macos.yml) creates an Apple Silicon
+- [Build Linux](linux.md#verify-a-build) can produce [a Debian package, an RPM, an AppImage and a Flatpak](gpui/native-packaging/README.md#linux-packages).
+  The first two declare system dependencies including libmpv. The other two include it.
+- [Build macOS](../.github/workflows/build-macos.yml) creates an Apple Silicon or Intel
   [app ZIP or disk image](gpui/native-packaging/README.md#macos-app-and-disk-image)
-  on `main`. These development builds need a separate libmpv runtime for playback.
+  or one of each. Both include libmpv and the engines. Other branches support local builds only.
   The workflow skips distribution signing and notarization.
 
 ## Before distribution

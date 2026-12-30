@@ -20,13 +20,13 @@ use crate::auth::{ActiveApi, Shell};
 pub const EVENT_AUDIOSYNC_MODEL: &str = "audiosync-model-changed";
 const KEY_FALLBACK_ENABLED: &str = "audio_sync_fallback_enabled";
 const KEY_SAMPLING_MODE: &str = "audio_sync_sampling_mode";
-/// Linux packages do not ship the optional sherpa-onnx runtime. `NUVIO_SHERPA_RUNTIME_DIR` is read
+/// The packages have the sherpa-onnx runtime, a build of one's own does not. `NUVIO_SHERPA_RUNTIME_DIR` is read
 /// only in debug builds (RSEC-03); release builds load it from the app's `audiosync-runtime` folder.
 const RUNTIME_HELP: &str = if nuvio_player::mpv_ffi::READS_PATH_OVERRIDES {
-    "For speech recognition, set NUVIO_SHERPA_RUNTIME_DIR to the absolute path of the Linux \
+    "For speech recognition, set NUVIO_SHERPA_RUNTIME_DIR to the absolute path of the \
      sherpa-onnx 1.13.8 lib directory and restart. Voice detection still works."
 } else {
-    "For speech recognition, install the Linux sherpa-onnx 1.13.8 libraries in the app's \
+    "For speech recognition, install the sherpa-onnx 1.13.8 libraries in the app's \
      audiosync-runtime folder and restart. Voice detection still works."
 };
 

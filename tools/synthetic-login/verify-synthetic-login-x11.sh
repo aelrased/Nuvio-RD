@@ -123,7 +123,12 @@ capture(){
   [[ "$width" =~ ^[0-9]+$ && "$height" =~ ^[0-9]+$ ]] || return 1
   ((width>=1200 && width<=1600 && height>=750 && height<=1000)) || return 1
   offset=$((width/2)); right=$((width-offset))
-  convert "$base/client.png" -crop "${right}x${height}+${offset}+0" +repage "$base/right.png" >/dev/null 2>&1 || return 1
+  # OCR misses gray text on black, and the dark label of the white button. The button, as the only large
+  # bright area, is turned over, and then the whole pane to dark text on a light page. Nothing moves.
+  convert "$base/client.png" -crop "${right}x${height}+${offset}+0" +repage -colorspace Gray \
+    \( +clone -threshold 50% -resize 50% -morphology Close Square:4 -morphology Open Square:10 \
+      -resize "${right}x${height}!" -threshold 50% \) \
+    -compose Difference -composite -level 0,35% -negate "$base/right.png" >/dev/null 2>&1 || return 1
 }
 fixed_client_size(){
   local dimensions

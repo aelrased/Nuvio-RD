@@ -82,17 +82,17 @@ def obtain(name, pin, copies):
     return check(fetch(url), name, expected, size)
 
 
-def speech_libraries(data):
+def speech_libraries(data, names=SPEECH):
     """The libraries for speech that the app loads, out of their archive."""
     found = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:bz2") as bundle:
         for entry in bundle:
             name = Path(entry.name).name
-            if entry.isfile() and name in SPEECH and Path(entry.name).parent.name == "lib":
+            if entry.isfile() and name in names and Path(entry.name).parent.name == "lib":
                 found[name] = bundle.extractfile(entry).read()
-    if missing := set(SPEECH) - found.keys():
+    if missing := set(names) - found.keys():
         raise ValueError(f"The archive for speech lacks {', '.join(sorted(missing))}.")
-    return {f"audiosync-runtime/{name}": found[name] for name in SPEECH}
+    return {f"audiosync-runtime/{name}": found[name] for name in names}
 
 
 def unpack(data, target):

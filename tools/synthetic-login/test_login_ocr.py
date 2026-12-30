@@ -16,6 +16,16 @@ class Test(unittest.TestCase):
         boxes=self.baseline(); self.assertEqual(m.coordinate(boxes['email'],800,1600,981),(925,301)); self.assertEqual(m.coordinate(boxes['sign in'],800,1600,981),(965,451))
     def test_duplicate_email(self): self.bad(positive()+[row('Email',220,600,5)])
     def test_no_password(self): self.bad([r for r in positive() if r['text']!='Password'])
+    def test_icon_before_a_field(self):
+        rows=positive();rows.insert(3,row('@',60,360,3,91,20))
+        self.assertEqual(m.labels(rows,800,981,'initial'),self.baseline())
+        rows[3]['text']='New';self.bad(rows)
+    def test_caret_before_the_label(self):
+        rows=positive();rows[3].update(text='[Password',left='88',top='355',width='72',height='33')
+        self.assertIn('password',m.labels(rows,800,981,'email-entered',self.baseline()))
+        for change in ({'text':'Password'},{'left':'80'},{'top':'350'}):
+            moved=positive();moved[3]=rows[3]|change;self.bad(moved,'email-entered',self.baseline())
+        rows[5]['text']='|In';self.bad(rows,'email-entered',self.baseline())
     def test_wrong_order(self):
         rows=positive();rows[3]['top']='100';self.bad(rows)
     def test_outside_crop(self):

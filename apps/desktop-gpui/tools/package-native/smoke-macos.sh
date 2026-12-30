@@ -22,7 +22,7 @@ for p in "$home" "$data" "$cache"; do
 done
 fresh() {
     for p in "$data" "$cache"; do
-        for n in Nuvio RD Nuvio nuvio; do
+        for n in "Nuvio RD" Nuvio nuvio; do
             [ ! -e "$p/$n" ] && [ ! -L "$p/$n" ] || refuse 'existing app data; revert the disposable snapshot'
         done
     done
@@ -45,7 +45,7 @@ for p in "$1" "$1/Contents" "$1/Contents/MacOS" "$1/Contents/Info.plist" "$1/Con
 done
 bin="$1/Contents/MacOS/Nuvio RD"
 [ -x "$bin" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist")" = io.github.haaihond.NuvioRs ] || refuse 'expected native GPUI bundle'
-[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$1/Contents/Info.plist")" = Nuvio RD ] || refuse 'unexpected bundle name'
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$1/Contents/Info.plist")" = "Nuvio RD" ] || refuse 'unexpected bundle name'
 evidence="$(mktemp -d "$home/nuvio-gpui-smoke.XXXXXXXX")"
 echo "Local evidence: $evidence"
 . "$(dirname "$0")/smoke-process.sh"

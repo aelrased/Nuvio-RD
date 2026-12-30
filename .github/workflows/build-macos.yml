@@ -3,17 +3,23 @@ on:
   workflow_dispatch:
     inputs:
       output:
-        description: Files to keep for seven days
+        description: Development build to keep for seven days
         type: choice
         options: [app, dmg, both]
         default: both
         required: true
+      arch:
+        description: Apple Silicon, Intel or both, each on a Mac of its own
+        type: choice
+        options: [both, arm64, x86_64]
+        default: both
+        required: true
       verify:
-        description: Check window launch and decode generated media using Homebrew mpv (arm64)
+        description: Check window launch and decode generated media with the included player
         type: boolean
         default: true
       account:
-        description: "Sign-in with the operator's published public client settings (without it, a local profile only)"
+        description: "Sign-in with the operator's published public client settings (requires main, turn off for a local profile only)"
         type: boolean
         default: false
         required: true
@@ -27,30 +33,23 @@ permissions:
   contents: read
 jobs:
   build:
-    if: (github.repository == 'haaihond/NuvioDesktop-rs' || github.repository == 'aelrased/Nuvio-RD') && github.ref == 'refs/heads/main'
+    # Sign-in only from main. Other branches can build a local profile.
+    if: (github.repository == 'haaihond/NuvioDesktop-rs' || github.repository == 'aelrased/Nuvio-RD') && (github.ref == 'refs/heads/main' || !inputs.account)
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            target: aarch64-apple-darwin
-            engine: macos-arm64
-          - runner: macos-15-intel
-            arch: x86_64
-            target: x86_64-apple-darwin
-            engine: macos-x64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 100
+        arch: ${{ fromJSON(inputs.arch == 'both' && '["arm64", "x86_64"]' || format('["{0}"]', inputs.arch)) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    # An Intel runner takes about twice as long.
+    timeout-minutes: 200
     env:
-      NUVIO_GPUI_RELEASE_PAGE: https://github.com/${{ github.repository }}/releases
-      TARGET: ${{ matrix.target }}
+      NUVIO_GPUI_RELEASE_PAGE: https://github.com/haaihond/NuvioDesktop-rs/releases
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
       CARGO_INCREMENTAL: '0'
       PROFILE_NAME: ${{ inputs.profile }}
       ACCOUNT_MODE: ${{ inputs.account && 'account' || 'local' }}
-      ARCH: ${{ matrix.arch }}
-      ENGINE_KEY: ${{ matrix.engine }}
     defaults:
       run:
         shell: bash
@@ -65,84 +64,26 @@ jobs:
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-path
           xcrun --sdk macosx --find clang
-      - name: Stage pinned macOS Usenet engine
-        run: |
-          python3 - "$RUNNER_TEMP/nuvio-usenet" <<'PY'
-          import hashlib, json, os, sys, urllib.request
-          from pathlib import Path
-
-          dest = Path(sys.argv[1])
-          key = os.environ["ENGINE_KEY"]
-          pin = json.loads(Path("../../tools/usenet-engine-pin.json").read_text())
-          url = f"{pin['downloadBaseUrl']}/nuvio-usenet-{key}"
-          expected = pin["sha256"][key]
-          req = urllib.request.Request(url, headers={"User-Agent": "Nuvio-RD-macOS-build/1"})
-          with urllib.request.urlopen(req, timeout=120) as response, dest.open("wb") as out:
-              while chunk := response.read(1024 * 1024):
-                  out.write(chunk)
-          actual = hashlib.sha256(dest.read_bytes()).hexdigest()
-          if actual != expected:
-              raise SystemExit(f"Usenet engine checksum mismatch: {actual} != {expected}")
-          print(f"Verified pinned {key} Usenet engine {actual}")
-          PY
-          chmod 0755 "$RUNNER_TEMP/nuvio-usenet"
-          file "$RUNNER_TEMP/nuvio-usenet"
-          echo "USENET_ENGINE=$RUNNER_TEMP/nuvio-usenet" >> "$GITHUB_ENV"
-      - name: Stage relocatable libmpv runtime
-        run: |
-          if [[ "$ARCH" == "arm64" ]]; then
-            brew install --force-bottle homebrew/core/mpv
-            prefix="$(brew --prefix)"
-            libmpv="$(find "$prefix" -path '*/lib/libmpv.2.dylib' -print -quit)"
-            search="$prefix/lib:$(brew --prefix mpv)/lib"
-          else
-            curl -fsSL --retry 3 -o /tmp/MacPorts.pkg \
-              https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
-            sudo installer -pkg /tmp/MacPorts.pkg -target /
-            export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
-            sudo env PATH="/opt/local/bin:/opt/local/sbin:$PATH" port -N install mpv
-            libmpv="$(find /opt/local -name libmpv.2.dylib -print -quit)"
-            search="/opt/local/lib:/opt/local/libexec"
-          fi
-          test -f "$libmpv"
-          echo "Using libmpv: $libmpv"
-          bash tools/package-native/stage-macos-runtime.sh \
-            --libmpv "$libmpv" --output "$RUNNER_TEMP/macos-runtime" --search "$search"
-          echo "MACOS_RUNTIME=$RUNNER_TEMP/macos-runtime" >> "$GITHUB_ENV"
       - name: Build the native executable
         run: bash ../../.github/scripts/build-unix.sh
+      - name: Fetch the player and the engines, each by its pin
+        run: python3 tools/package-native/stage_macos_runtime.py --arch "$ARCH" --output "$RUNNER_TEMP/runtime"
       - name: Assemble and verify the native app bundle
         run: |
           bin="$PROGRAM"
           test "$(lipo -archs "$bin")" = "$ARCH"
-          runtime_args=()
-          shopt -s nullglob
-          for dylib in "$MACOS_RUNTIME"/*.dylib; do
-            runtime_args+=(--runtime "$dylib")
-          done
-          shopt -u nullglob
-          test "${#runtime_args[@]}" -gt 0
-          python3 tools/package-native/package.py macos --binary "$bin" \
-            --engine "$USENET_ENGINE" --runtime-license ../../docs/third-party.md \
-            "${runtime_args[@]}" --bundle-only --output "$RUNNER_TEMP/bundle"
+          bash tools/package-native/package-macos.sh "$bin" "$RUNNER_TEMP/runtime" "$RUNNER_TEMP/bundle" --bundle-only
           app="$RUNNER_TEMP/bundle/Nuvio RD.app"
+          own="$app/Contents/MacOS/Nuvio RD"
           plutil -lint "$app/Contents/Info.plist"
-          cmp "$bin" "$app/Contents/MacOS/Nuvio RD"
-          test -x "$app/Contents/MacOS/nuvio-usenet"
-          cmp "$USENET_ENGINE" "$app/Contents/MacOS/nuvio-usenet"
-          test -f "$app/Contents/MacOS/libmpv.2.dylib"
-          shopt -s nullglob
-          for dylib in "$app/Contents/MacOS"/*.dylib; do
-            codesign --force --sign - "$dylib"
-          done
-          shopt -u nullglob
-          codesign --force --sign - "$app/Contents/MacOS/nuvio-usenet"
-          codesign --force --sign - "$app/Contents/MacOS/Nuvio RD"
-          codesign --force --sign - "$app"
-          codesign --verify --deep --strict "$app"
-          "$app/Contents/MacOS/Nuvio RD" --help
+          # The seal of the bundle is in the program, so its bytes differ from the build.
+          uuid() { dwarfdump --uuid "$1" | awk '{print $2}'; }
+          test -n "$(uuid "$bin")"
+          test "$(uuid "$bin")" = "$(uuid "$own")"
+          "$own" --help
+          python3 tools/package-native/check_macos_bundle.py "$app"
           echo "APP_PATH=$app" >> "$GITHUB_ENV"
-          echo "BINARY_SHA=$(shasum -a 256 "$bin" | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "BINARY_SHA=$(shasum -a 256 "$own" | awk '{print $1}')" >> "$GITHUB_ENV"
       - name: Package the verified bundle
         env:
           OUTPUT: ${{ inputs.output }}
@@ -150,18 +91,18 @@ jobs:
           out="$RUNNER_TEMP/macos"
           mkdir "$out"
           if [[ "$OUTPUT" != dmg ]]; then
-            ditto -c -k --keepParent "$APP_PATH" "$out/Nuvio RD-${ARCH}.zip"
+            ditto -c -k --keepParent "$APP_PATH" "$out/Nuvio RD-$ARCH.zip"
           fi
           if [[ "$OUTPUT" != app ]]; then
-            version="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["version"])' Cargo.toml)"
-            stage="$RUNNER_TEMP/dmg-stage"
-            rm -rf "$stage"
-            mkdir -p "$stage"
-            cp -R "$APP_PATH" "$stage/"
-            ln -s /Applications "$stage/Applications"
-            dmg="$out/Nuvio RD-${version}-${ARCH}.dmg"
-            hdiutil create -volname "Nuvio RD" -srcfolder "$stage" -ov -format UDZO "$dmg"
-            hdiutil verify "$dmg"
+            df -h "$RUNNER_TEMP"
+            bash tools/package-native/package-macos.sh "$PROGRAM" "$RUNNER_TEMP/runtime" "$RUNNER_TEMP/dmg"
+            hdiutil verify "$RUNNER_TEMP"/dmg/*.dmg
+            mkdir "$RUNNER_TEMP/mounted"
+            hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/mounted" "$RUNNER_TEMP"/dmg/*.dmg
+            codesign --verify --deep --strict "$RUNNER_TEMP/mounted/Nuvio RD.app"
+            diff -r "$APP_PATH" "$RUNNER_TEMP/mounted/Nuvio RD.app"
+            hdiutil detach "$RUNNER_TEMP/mounted" || hdiutil detach -force "$RUNNER_TEMP/mounted"
+            cp "$RUNNER_TEMP"/dmg/*.dmg "$out/"
           fi
           (cd "$out" && shasum -a 256 ./* > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -172,12 +113,12 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: Check the app window and clean shutdown offline
-        if: inputs.verify && matrix.arch == 'arm64'
+        if: inputs.verify
         run: bash ../../tools/platform-gui/verify-macos-gui.sh "$APP_PATH" "$BINARY_SHA"
-      - name: Decode generated media and verify the loaded library
-        if: "!cancelled() && inputs.verify && matrix.arch == 'arm64' && steps.artifact.outcome == 'success'"
+      - name: Decode generated media with the included player and load speech
+        if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success'"
         run: |
-          brew install --force-bottle homebrew/core/mpv homebrew/core/ffmpeg
-          brew list --versions mpv ffmpeg
           cargo test --locked --no-run --bin nuvio-gpui
-          python3 tools/test-native-decoder.py --libmpv "$(brew --prefix mpv)/lib/libmpv.2.dylib" --ffmpeg "$(brew --prefix ffmpeg)/bin/ffmpeg"
+          python3 tools/test-native-decoder.py --libmpv "$APP_PATH/Contents/MacOS/libmpv.2.dylib" --ffmpeg "$RUNNER_TEMP/runtime/tools/ffmpeg"
+          NUVIO_SHERPA_RUNTIME_DIR="$APP_PATH/Contents/MacOS/audiosync-runtime" \
+            cargo test --locked --manifest-path ../../Cargo.toml -p nuvio-player --lib -- --include-ignored audiosync::sherpa

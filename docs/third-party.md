@@ -15,9 +15,11 @@ The [project license](../LICENSE) is GPL-3.0-only. Individual components retain 
 
 ## Playback, engines and speech
 
-- **libmpv and FFmpeg** use licenses that depend on the exact build and enabled components. The [Windows runtime notice](../apps/desktop-gpui/tools/package-native/windows-runtime-notices.txt) lists the versions, dependencies and upstream sources for the pinned Windows payload. A system installation can differ.
+- **libmpv and FFmpeg** use licenses that depend on the exact build and enabled components. The [Windows runtime notice](../apps/desktop-gpui/tools/package-native/windows-runtime-notices.txt) lists the versions, dependencies and upstream sources for the pinned Windows payload. A system installation can differ. The AppImage includes libmpv and its libraries from the packages of Ubuntu that built it. `usr/share/doc/nuvio-rd/libraries` in it lists their versions and has their licenses. The [Flatpak recipe](../apps/desktop-gpui/tools/package-native/flatpak/io.github.haaihond.NuvioRs.yml) names the source and hash of each library it builds.
 - **Torrent and Usenet engines** have separate distribution terms. See the [torrent](../tools/nuvio-engine-pin.json) and [Usenet](../tools/usenet-engine-pin.json) pins, the Windows runtime notice and the [Usenet engine notice](../licenses/usenet-engine/Usenet-engine-NOTICE.md) with its [component licenses](../licenses/usenet-engine/).
-- **Subtitle synchronization** derives from NuvioTV-Reshaped. The [audio sync notice](../licenses/audio_sync_NOTICE.md) credits the bundled converted Silero VAD weights (MIT), optional [sherpa-onnx runtime](../apps/desktop-gpui/tools/package-native/windows-runtime.json) (Apache-2.0) and separately downloaded speech model. Check the MIT notice for ONNX Runtime when bundling it.
+- **Subtitle synchronization** derives from NuvioTV-Reshaped. The [audio sync notice](../licenses/audio_sync_NOTICE.md) credits the bundled converted Silero VAD weights (MIT), optional [sherpa-onnx runtime](../apps/desktop-gpui/tools/package-native/windows-runtime.json) (Apache-2.0) and separately downloaded speech model. [Linux](../apps/desktop-gpui/tools/package-native/linux-runtime.json) and [macOS](../apps/desktop-gpui/tools/package-native/macos-runtime.json) packages include the same version. Check the MIT notice for ONNX Runtime when bundling it.
+
+The [macOS runtime notice](../apps/desktop-gpui/tools/package-native/macos-runtime-notices.txt) lists the license and source of each library in the macOS app. They are the files that Nuvio Desktop ships, each pinned by its hash.
 
 ## Rust dependency review
 
@@ -32,4 +34,4 @@ Review compound license expressions and any applicable notices. For example, `se
 - Confirm permission to redistribute upstream artwork, service marks and branding. Attribution alone does not grant trademark rights.
 - Inspect each final [installer or archive](installer-review.md). Record the code revision, enabled features and actual libraries, engines and assets shipped. Check licenses against the exact runtime builds, including transitive dependencies.
 - Include applicable copyright notices, licenses and modification notices with the artifacts. Verify the source link resolves publicly to the matching revision and make corresponding source and build instructions available as required.
-- Check every platform separately. Windows stages the [licenses directory](../licenses/) alongside runtime notices. The [packager](../apps/desktop-gpui/tools/package-native/package.py) handles Debian and macOS notices differently. Verify the installed files on each target before release.
+- Check every platform separately. Windows stages the [licenses directory](../licenses/) alongside runtime notices. The [packager](../apps/desktop-gpui/tools/package-native/package.py) puts them under `usr/share/doc/nuvio-rd` on Linux and in `Contents/Resources` on macOS. Verify the installed files on each target before release.

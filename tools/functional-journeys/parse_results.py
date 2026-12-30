@@ -15,13 +15,15 @@ SUMMARY = re.compile(
 LIMIT = 16 * 1024 * 1024
 MAX_JOURNEYS = 512
 MAX_IDENTIFIER = 240
+# Linux nuvio-gpui with offscreen-fixtures, filtered to ignored real_desktop_ tests.
+MIN_JOURNEYS = 71
 
 def safe_text(path):
     if Path(path).stat().st_size > LIMIT:
         raise ValueError("output-too-large")
     return Path(path).read_text(encoding="utf-8", errors="strict")
 
-def discover(text, minimum=86):
+def discover(text, minimum=MIN_JOURNEYS):
     names, sums = [], []
     for line in text.splitlines():
         if not line:

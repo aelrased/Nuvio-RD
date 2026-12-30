@@ -135,6 +135,17 @@ pip=$(wait_window "$main") || { echo 'No unique distinct visible PiP client for 
 focus "$pip" || { echo 'PiP activation failed.' >&2; exit 1; }
 xdotool mousemove 3 3
 show_motion "$pip" 'Distinct PiP client'
+focus "$main"
+if ! xprop -id "$pip" _NET_WM_STATE | grep -qw _NET_WM_STATE_ABOVE; then
+  echo 'PiP lost its keep-above state when the main window took focus.' >&2; exit 1
+fi
+xdotool windowminimize "$main"
+for ((i=0;i<50;i++)); do
+  if xprop -id "$main" _NET_WM_STATE | grep -qw _NET_WM_STATE_HIDDEN; then break; fi
+  sleep .1
+done
+if ((i==50)); then echo 'Main window did not minimize.' >&2; exit 1; fi
+show_motion "$pip" 'PiP with main minimized'
 focus "$pip"; xdotool key p
 returned=0
 for ((i=0;i<100;i++)); do

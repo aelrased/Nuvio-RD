@@ -19,7 +19,8 @@ class ParserTests(unittest.TestCase):
     def test_exact(self):
         self.assertTrue(verify(self.names, self.ok, 0)["passed"])
     def test_minimum_and_duplicate_listing(self):
-        for x in (listing(85), listing().replace("a::real_desktop_1: test", "a::real_desktop_0: test")):
+        self.assertEqual(len(discover(listing(71))), 71)
+        for x in (listing(70), listing().replace("a::real_desktop_1: test", "a::real_desktop_0: test")):
             with self.assertRaises(ValueError): discover(x)
     def test_truncation(self):
         for x in ("\n".join(self.ok.splitlines()[:-1]), self.ok.splitlines()[0]):

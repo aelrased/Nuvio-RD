@@ -51,10 +51,32 @@ impl std::fmt::Display for BetaVersion {
     }
 }
 
-fn platform_installers(os: &str, arch: &str, version: BetaVersion) -> Vec<String> {
+/// How this copy was installed on Linux, which the package says in a file beside the program.
+fn package() -> Option<String> {
+    let program = std::env::current_exe().ok()?;
+    let form = std::fs::read_to_string(program.parent()?.join("package")).ok()?;
+    Some(form.trim().to_owned())
+}
+
+/// The files of a release that this copy could be updated with. `package` is how it was installed; a copy
+/// that does not know it could be any of them.
+fn platform_installers(os: &str, arch: &str, package: Option<&str>, version: BetaVersion) -> Vec<String> {
     match (os, arch) {
-        ("linux", "x86_64") => vec![format!("nuvio-rd_{version}_amd64.deb")],
-        ("linux", "aarch64") => vec![format!("nuvio-rd_{version}_arm64.deb")],
+        ("linux", "x86_64" | "aarch64") => {
+            let debian = if arch == "aarch64" { "arm64" } else { "amd64" };
+            let forms = [
+                ("deb", format!("nuvio-rd_{version}_{debian}.deb")),
+                ("rpm", format!("nuvio-rd-{version}.{arch}.rpm")),
+                ("appimage", format!("Nuvio RD-{version}-{arch}.AppImage")),
+                ("flatpak", format!("Nuvio RD-{version}-{arch}.flatpak")),
+            ];
+            let own = |form: &str| package.is_none_or(|package| package == form);
+            forms
+                .into_iter()
+                .filter(|(form, _)| own(form))
+                .map(|(_, name)| name)
+                .collect()
+        }
         ("windows", "x86_64") => vec![format!("Nuvio RD-{version}-x64-Setup.exe")],
         ("windows", "aarch64") => vec![format!("Nuvio RD-{version}-arm64-Setup.exe")],
         ("macos", "x86_64" | "aarch64") => {
@@ -94,14 +116,20 @@ enum Status {
     NoCandidate,
 }
 
-fn compare_releases(raw: &str, current: BetaVersion, os: &str, arch: &str) -> Result<Status> {
+fn compare_releases(
+    raw: &str,
+    current: BetaVersion,
+    os: &str,
+    arch: &str,
+    package: Option<&str>,
+) -> Result<Status> {
     let rows: Vec<GitHubRelease> = serde_json::from_str(raw).map_err(|_| REQUEST_FAILED.to_owned())?;
     let found = rows
         .into_iter()
         .filter(|r| !r.draft && r.prerelease)
         .filter_map(|row| {
             let version = BetaVersion::parse(&row.tag_name)?;
-            let names = platform_installers(os, arch, version);
+            let names = platform_installers(os, arch, package, version);
             let ready = row.assets.iter().filter(|a| a.uploaded());
             // Require the dedicated stage's inventory marker and exact platform-specific GPUI
             // filename. Do not fetch the inventory or assets, trust their contents, or expose URLs.
@@ -123,6 +151,7 @@ async fn read_release_status(
     current: BetaVersion,
     os: &str,
     arch: &str,
+    package: Option<&str>,
 ) -> Result<Status> {
     let resp = http
         .request_limited(
@@ -145,7 +174,7 @@ async fn read_release_status(
     if resp.status != 200 || resp.url != endpoint || resp.location.is_some() {
         return Err(REQUEST_FAILED.into());
     }
-    compare_releases(&resp.body, current, os, arch)
+    compare_releases(&resp.body, current, os, arch, package)
 }
 
 async fn check(page: &str) -> Result<Status> {
@@ -170,6 +199,7 @@ async fn check(page: &str) -> Result<Status> {
         current,
         std::env::consts::OS,
         std::env::consts::ARCH,
+        package().as_deref(),
     )
     .await
 }
@@ -283,23 +313,60 @@ mod tests {
         let body = serde_json::to_string(&rows).unwrap();
         let latest = BetaVersion(2, 1, 0, 10);
         assert_eq!(
-            compare_releases(&body, BetaVersion(2, 1, 0, 2), "linux", "x86_64").unwrap(),
+            compare_releases(&body, BetaVersion(2, 1, 0, 2), "linux", "x86_64", None).unwrap(),
             Status::Available(latest)
         );
         assert_eq!(
-            compare_releases(&body, latest, "linux", "x86_64").unwrap(),
+            compare_releases(&body, latest, "linux", "x86_64", None).unwrap(),
             Status::Current(latest)
         );
         assert_eq!(
-            compare_releases(&body, latest, "macos", "aarch64").unwrap(),
+            compare_releases(&body, latest, "macos", "aarch64", None).unwrap(),
             Status::NoCandidate
         );
         let win = release("v2.1.0-beta.10", "Nuvio RD-2.1.0-beta.10-x64-Setup.exe");
         let body = serde_json::to_string(&[win]).unwrap();
         assert_eq!(
-            compare_releases(&body, latest, "windows", "x86_64").unwrap(),
+            compare_releases(&body, latest, "windows", "x86_64", None).unwrap(),
             Status::Current(latest)
         );
+    }
+
+    #[test]
+    fn a_linux_copy_is_told_only_of_the_package_it_came_in() {
+        let release = |tag: &str, names: &[&str]| {
+            let mut assets: Vec<_> = names
+                .iter()
+                .map(|name| serde_json::json!({"name": name, "size": 5, "state": "uploaded"}))
+                .collect();
+            assets.push(serde_json::json!({"name": "gpui-release.json", "size": 5, "state": "uploaded"}));
+            serde_json::json!({"tag_name": tag, "draft": false, "prerelease": true, "assets": assets})
+        };
+        let rows = [
+            release("v0.1.0-beta.3", &["nuvio-rd_0.1.0-beta.3_amd64.deb"]),
+            release(
+                "v0.1.0-beta.2",
+                &[
+                    "nuvio-rd-0.1.0-beta.2.x86_64.rpm",
+                    "Nuvio RD-0.1.0-beta.2-x86_64.AppImage",
+                    "Nuvio RD-0.1.0-beta.2-x86_64.AppImage.zsync",
+                    "Nuvio RD-0.1.0-beta.2-x86_64.flatpak",
+                ],
+            ),
+        ];
+        let body = serde_json::to_string(&rows).unwrap();
+        let newest = |package| compare_releases(&body, BetaVersion(0, 1, 0, 1), "linux", "x86_64", package);
+        for package in [Some("deb"), None] {
+            assert_eq!(newest(package), Ok(Status::Available(BetaVersion(0, 1, 0, 3))));
+        }
+        for package in ["rpm", "appimage", "flatpak"] {
+            assert_eq!(
+                newest(Some(package)),
+                Ok(Status::Available(BetaVersion(0, 1, 0, 2))),
+                "{package}"
+            );
+        }
+        assert_eq!(newest(Some("another")), Ok(Status::NoCandidate));
     }
 
     #[test]
@@ -391,18 +458,18 @@ mod tests {
                 let endpoint = format!("{base}/repos/haaihond/NuvioDesktop-rs/releases?per_page=10");
                 let current = BetaVersion(1, 0, 0, 1);
                 assert_eq!(
-                    read_release_status(&http, &endpoint, current, "macos", "aarch64")
+                    read_release_status(&http, &endpoint, current, "macos", "aarch64", None)
                         .await
                         .unwrap(),
                     Status::Available(BetaVersion(1, 4, 0, 2))
                 );
                 assert!(
-                    read_release_status(&http, &endpoint, current, "macos", "aarch64")
+                    read_release_status(&http, &endpoint, current, "macos", "aarch64", None)
                         .await
                         .is_err()
                 );
                 assert!(
-                    read_release_status(&http, &endpoint, current, "macos", "aarch64")
+                    read_release_status(&http, &endpoint, current, "macos", "aarch64", None)
                         .await
                         .is_err()
                 );

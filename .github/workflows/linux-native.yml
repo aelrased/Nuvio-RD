@@ -5,8 +5,8 @@ on:
       output:
         description: Files to keep for seven days
         type: choice
-        options: [deb, executable, both]
-        default: deb
+        options: [all, deb, rpm, appimage, flatpak, executable]
+        default: all
         required: true
       verify:
         description: Run playback, X11 and Wayland checks
@@ -29,7 +29,9 @@ jobs:
   build:
     if: github.repository == 'haaihond/NuvioDesktop-rs'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
+    outputs:
+      tree: ${{ steps.tree.outcome }}
     env:
       NUVIO_GPUI_RELEASE_PAGE: https://github.com/haaihond/NuvioDesktop-rs/releases
       TARGET: x86_64-unknown-linux-gnu
@@ -59,17 +61,29 @@ jobs:
           python3 -B tools/check-architecture.py
       - name: Build the native executable
         run: bash ../../.github/scripts/build-unix.sh
+      - name: Fetch the engines and tools, each by its pin
+        if: inputs.output != 'executable'
+        run: python3 tools/package-native/stage_linux_runtime.py --output "$RUNNER_TEMP/runtime"
       - name: Stage and verify the selected files
         env:
           OUTPUT: ${{ inputs.output }}
         run: |
           bin="$PROGRAM"
           out="$RUNNER_TEMP/linux"
+          runtime="$RUNNER_TEMP/runtime"
           mkdir "$out"
           smoke_bin="$bin"
-          if [[ "$OUTPUT" != executable ]]; then
-            pkg="$RUNNER_TEMP/nuvio-deb"
-            python3 tools/package-native/package.py linux --binary "$bin" --output "$pkg"
+          wants() { [[ "$OUTPUT" == all || "$OUTPUT" == "$1" ]]; }
+          make() { # FORMAT [ARGUMENTS]
+            python3 tools/package-native/package.py linux --format "$1" --binary "$bin" --licenses "$runtime/licenses" \
+              --engine "$runtime/binaries/libnuvio_engine.so" --engine "$runtime/binaries/nuvio-usenet" \
+              --speech-runtime "$runtime/audiosync-runtime/libonnxruntime.so" \
+              --speech-runtime "$runtime/audiosync-runtime/libsherpa-onnx-c-api.so" \
+              --date "$(git log -1 --format=%cs)" --output "$RUNNER_TEMP/made-$1" "${@:2}"
+          }
+          if wants deb; then
+            make deb
+            pkg="$RUNNER_TEMP/made-deb"
             (cd "$pkg" && sha256sum --check SHA256SUMS)
             debs=("$pkg"/*.deb)
             test "${#debs[@]}" -eq 1
@@ -82,15 +96,45 @@ jobs:
             cmp "$bin" "$smoke_bin"
             mv "$deb" "$out/"
           fi
-          if [[ "$OUTPUT" != deb ]]; then
+          if wants rpm; then
+            make rpm
+            (cd "$RUNNER_TEMP/made-rpm" && sha256sum --check SHA256SUMS)
+            mv "$RUNNER_TEMP"/made-rpm/*.rpm "$out/"
+          fi
+          if wants appimage; then
+            # The player of this Ubuntu and what it needs, which no other distribution has in the same versions.
+            player="$(/sbin/ldconfig -p | sed -n 's/^[[:space:]]*libmpv\.so\.2 (libc6,x86-64) => //p' | head -n 1)"
+            make appimage --libmpv "$player" --appimagetool "$runtime/tools/appimagetool" \
+              --appimage-runtime "$runtime/tools/appimage-runtime" \
+              --update-information 'gh-releases-zsync|haaihond|NuvioDesktop-rs|latest-pre|Nuvio RD-*-x86_64.AppImage.zsync'
+            (cd "$RUNNER_TEMP/made-appimage" && sha256sum --check SHA256SUMS)
+            mv "$RUNNER_TEMP"/made-appimage/*.AppImage* "$out/"
+          fi
+          if wants flatpak; then
+            make tree
+            tar -C "$RUNNER_TEMP/made-tree" -cf "$RUNNER_TEMP/tree.tar" nuvio-rd
+          fi
+          if [[ "$OUTPUT" == executable ]]; then
             install -m 755 "$bin" "$RUNNER_TEMP/nuvio-rd"
             tar -C "$RUNNER_TEMP" -czf "$out/nuvio-rd-linux-amd64.tar.gz" nuvio-rd
           fi
-          (cd "$out" && sha256sum ./* > SHA256SUMS)
+          if [[ "$OUTPUT" != flatpak ]]; then
+            (cd "$out" && sha256sum ./* > SHA256SUMS)
+          fi
           echo "SMOKE_BIN=$smoke_bin" >> "$GITHUB_ENV"
           echo "BINARY_SHA=$(sha256sum "$bin" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      # Only for the job below, which has the room for the runtime and the SDK of a Flatpak.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: tree
+        if: inputs.output == 'all' || inputs.output == 'flatpak'
+        with:
+          name: flatpak-files-${{ github.sha }}
+          path: ${{ runner.temp }}/tree.tar
+          retention-days: 1
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: artifact
+        if: inputs.output != 'flatpak'
         with:
           name: linux-amd64-${{ inputs.output }}-${{ env.ACCOUNT_MODE }}-${{ inputs.profile }}-${{ github.sha }}
           path: ${{ runner.temp }}/linux/
@@ -116,6 +160,18 @@ jobs:
         run: |
           bash ../../.github/scripts/linux-smoke.sh startup "$SMOKE_BIN"
           bash ../../.github/scripts/linux-smoke.sh player "$SMOKE_BIN" "$BINARY_SHA"
+      - name: Try the RPM and the AppImage on other distributions
+        if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success' && contains(fromJSON('[\"all\", \"rpm\", \"appimage\"]'), inputs.output)"
+        run: |
+          shopt -s nullglob
+          bash tools/package-native/smoke-linux-formats.sh "$RUNNER_TEMP"/linux/*.rpm "$RUNNER_TEMP"/linux/*.AppImage
+      - name: Check startup and playback with the libraries of the AppImage
+        if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success' && contains(fromJSON('[\"all\", \"appimage\"]'), inputs.output)"
+        run: |
+          (cd "$RUNNER_TEMP" && ./linux/*.AppImage --appimage-extract > /dev/null)
+          app="$RUNNER_TEMP/squashfs-root/usr/lib/nuvio-rd/nuvio-rd"
+          bash ../../.github/scripts/linux-smoke.sh startup "$app"
+          bash ../../.github/scripts/linux-smoke.sh player "$app" "$(sha256sum "$app" | cut -d' ' -f1)"
       - name: Exercise Settings and profile editing on X11
         if: "!cancelled() && inputs.verify && !inputs.account && steps.artifact.outcome == 'success'"
         run: bash ../../.github/scripts/linux-smoke.sh settings "$SMOKE_BIN"
@@ -125,3 +181,44 @@ jobs:
       - name: Check the expected start screen and shutdown on Wayland
         if: "!cancelled() && inputs.verify && steps.artifact.outcome == 'success'"
         run: bash ../../.github/scripts/linux-smoke.sh wayland "$SMOKE_BIN" "$ACCOUNT_MODE"
+  flatpak:
+    needs: build
+    # Also after a failed check of the build, which publish-beta.py looks at by itself.
+    if: "!cancelled() && needs.build.outputs.tree == 'success'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop-gpui
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: flatpak-files-${{ github.sha }}
+          path: ${{ runner.temp }}
+      - name: Install the Flatpak tools, runtime and SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder appstream desktop-file-utils elfutils
+          # Ubuntu keeps the sandbox of flatpak-builder from starting. This runner is thrown away afterwards.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive -y flathub org.gnome.Platform//50 org.gnome.Sdk//50
+      - name: Build the Flatpak
+        run: |
+          mkdir "$RUNNER_TEMP/linux"
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/tree.tar"
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          bash tools/package-native/flatpak/build.sh "$RUNNER_TEMP/nuvio-rd" "$RUNNER_TEMP/linux/Nuvio RD-$version-x86_64.flatpak"
+          (cd "$RUNNER_TEMP/linux" && sha256sum ./* > SHA256SUMS)
+      - name: Install it, and see that it answers
+        run: bash tools/package-native/smoke-linux-formats.sh "$RUNNER_TEMP"/linux/*.flatpak
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-amd64-flatpak-${{ inputs.account && 'account' || 'local' }}-${{ inputs.profile }}-${{ github.sha }}
+          path: ${{ runner.temp }}/linux/
+          retention-days: 7
+          if-no-files-found: error

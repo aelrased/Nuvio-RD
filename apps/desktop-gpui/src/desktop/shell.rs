@@ -79,13 +79,25 @@ fn tabs_shift(height: f32, stack: Option<f32>) -> f32 {
     (top - centred).max(0.).min((height - tabs - centred).max(0.))
 }
 
+/// Nobody knows where the pointer is on Wayland until it comes over the window. GPUI takes the corner at the top
+/// left for it, which is the sidebar's.
+fn pointer_inside(window: &Window) -> bool {
+    cfg!(any(not(target_os = "linux"), test)) || window.is_window_hovered()
+}
+
 /// `DesktopHoverSidebar`: over the page, so that opening it moves nothing.
-pub(super) fn sidebar(a: &Desktop, selected: Section, height: f32, cx: &Context<Player>) -> Stateful<Div> {
+pub(super) fn sidebar(
+    a: &Desktop,
+    selected: Section,
+    height: f32,
+    window: &Window,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
     let stack = a.switcher.shows(profile_switcher::Place::Sidebar);
     let expanded = match a.appearance.style {
         NavBarStyle::Expanded => true,
         NavBarStyle::Compact => stack,
-        _ => a.nav_hovered || stack,
+        _ => (a.nav_hovered && pointer_inside(window)) || stack,
     };
     let (width, widening) = motion::glide(
         &a.nav.width,

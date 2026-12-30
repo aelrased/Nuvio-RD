@@ -1,19 +1,21 @@
-//! Where libmpv draws the player's picture on Windows: a child window under everything GPUI draws,
-//! as the release has one under its overlay. The picture never leaves the graphics card, and HDR
-//! and the display's own scaling work as they do there. Elsewhere, and with
-//! `NUVIO_GPUI_VIDEO=software`, libmpv hands its frames to GPUI (`presentation.rs`).
+//! Where libmpv draws the player's picture on Windows and macOS: a child window or an OpenGL layer
+//! under everything GPUI draws, as the release has one under its overlay. The picture never leaves
+//! the graphics card, and HDR and the display's own scaling work as they do there. Elsewhere, and
+//! with `NUVIO_GPUI_VIDEO=software`, libmpv hands its frames to GPUI (`presentation.rs`).
 //!
-//! The window belongs to GPUI's thread and to one player. It goes when the player and its libmpv
-//! are both done with it.
+//! The window or view belongs to GPUI's thread and to one player. It goes when the player and its
+//! libmpv are both done with it.
 
+#[cfg(target_os = "macos")]
+pub(crate) use layer::VideoSurface;
 #[cfg(windows)]
 pub(crate) use native::VideoSurface;
 
 /// There is none on this platform.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) struct VideoSurface(std::convert::Infallible);
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl VideoSurface {
     pub(crate) fn open(_: Option<isize>) -> Option<Self> {
         None
@@ -36,10 +38,203 @@ pub(crate) fn host(window: &gpui::Window) -> Option<isize> {
             _ => None,
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::AppKit(handle) => Some(handle.ns_view.as_ptr() as isize),
+            _ => None,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = window;
         None
+    }
+}
+
+/// macOS: libmpv draws with OpenGL into a layer under GPUI's view (`native/macos/video_layer.m`).
+#[cfg(target_os = "macos")]
+mod layer {
+    use nuvio_player::{
+        macos_config as config,
+        mpv_session::{LayerRenderer, MpvSession},
+    };
+    use std::{
+        cell::Cell,
+        ffi::{c_char, c_int, c_ulonglong, c_void},
+        ptr,
+        sync::Mutex,
+    };
+
+    type Draw = unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int);
+    unsafe extern "C" {
+        fn nuvio_video_open() -> *mut c_void;
+        fn nuvio_video_place(view: *mut c_void, host: *mut c_void, width: c_int, height: c_int);
+        fn nuvio_video_close(view: *mut c_void);
+        fn nuvio_video_lock(view: *mut c_void);
+        fn nuvio_video_unlock(view: *mut c_void);
+        fn nuvio_video_set_draw(view: *mut c_void, draw: Option<Draw>, context: *mut c_void);
+        fn nuvio_video_request(view: *mut c_void);
+        fn nuvio_video_counts(
+            view: *mut c_void,
+            drawn: *mut c_ulonglong,
+            skipped: *mut c_ulonglong,
+            depth: *mut c_int,
+        );
+        fn nuvio_video_screen(view: *mut c_void, headroom: *mut f64, peak: *mut f64);
+        fn nuvio_video_set_range(view: *mut c_void, peak: f64, p3: bool);
+        fn nuvio_video_symbol(context: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    unsafe extern "C" fn draw(context: *mut c_void, fbo: c_int, width: c_int, height: c_int, depth: c_int) {
+        // SAFETY: the renderer that `attach` gave, alive until `detach` takes it back. The layer
+        // calls this under its lock with its OpenGL context current.
+        let renderer = unsafe { &*context.cast::<LayerRenderer>() };
+        if width == 0 {
+            renderer.skip();
+        } else {
+            renderer.draw(fbo, [width, height], depth);
+        }
+    }
+
+    /// Shared by the player's view, which places it, and its libmpv thread, which draws into it.
+    pub(crate) struct VideoSurface {
+        view: *mut c_void,
+        /// Only GPUI's thread asks and changes: the view it is under and its size there.
+        placed: Cell<(isize, [i32; 2])>,
+        renderer: Mutex<Option<Box<LayerRenderer>>>,
+        /// What the picture and the screen were when the range was last chosen.
+        range: Mutex<String>,
+    }
+    // SAFETY: only `place` uses `placed` and it stays on GPUI's thread. What the player's thread
+    // calls is for any thread.
+    unsafe impl Send for VideoSurface {}
+    // SAFETY: as above.
+    unsafe impl Sync for VideoSurface {}
+
+    impl VideoSurface {
+        /// Call on GPUI's thread.
+        pub(crate) fn open(host: Option<isize>) -> Option<Self> {
+            if cfg!(test) || std::env::var("NUVIO_GPUI_VIDEO").as_deref() == Ok("software") {
+                return None;
+            }
+            let host = host?;
+            // SAFETY: on GPUI's thread, the main one.
+            let view = unsafe { nuvio_video_open() };
+            if view.is_null() {
+                return None;
+            }
+            let surface = Self {
+                view,
+                placed: Cell::new((0, [0; 2])),
+                renderer: Mutex::default(),
+                range: Mutex::default(),
+            };
+            surface.place(host, [1; 2]);
+            Some(surface)
+        }
+
+        /// Fills a window of this app, moving there first if it is in another one. On GPUI's thread.
+        pub(crate) fn place(&self, host: isize, size: [i32; 2]) {
+            let size = size.map(|n| n.max(1));
+            if self.placed.replace((host, size)) != (host, size) {
+                // SAFETY: a live view of this thread, and GPUI's view of a window that is open.
+                unsafe { nuvio_video_place(self.view, host as *mut c_void, size[0], size[1]) };
+            }
+        }
+
+        /// On the player's thread, before the video is loaded.
+        pub(crate) fn attach(&self, session: &MpvSession) -> bool {
+            // SAFETY: the context is current while the renderer is made. The view outlives it.
+            let made = unsafe {
+                nuvio_video_lock(self.view);
+                let made = LayerRenderer::attach(session, nuvio_video_symbol, nuvio_video_request, self.view);
+                nuvio_video_unlock(self.view);
+                made
+            };
+            let Ok(renderer) = made else { return false };
+            let renderer = Box::new(renderer);
+            let context = ptr::from_ref(&*renderer).cast_mut().cast();
+            *self.renderer.lock().unwrap() = Some(renderer);
+            // SAFETY: the box stays where it is until `detach`.
+            unsafe { nuvio_video_set_draw(self.view, Some(draw), context) };
+            true
+        }
+
+        /// HDR goes to the screen as it is where the screen can show it, and is toned down by libmpv
+        /// where it cannot. On the player's thread, whenever the picture or the screen may have
+        /// changed. Says what it chose if that is new.
+        pub(crate) fn match_range(&self, session: &MpvSession) -> Option<String> {
+            let gamma = session.string_or("video-params/gamma", "");
+            if gamma.is_empty() {
+                return None;
+            }
+            let (mut headroom, mut panel) = (1., 0.);
+            // SAFETY: two numbers of this stack frame.
+            unsafe { nuvio_video_screen(self.view, &mut headroom, &mut panel) };
+            match std::env::var("NUVIO_GPUI_HDR").as_deref() {
+                Ok("off") => headroom = 1.,
+                // For a look at the path on a screen without the range.
+                Ok("force") => headroom = headroom.max(2.),
+                _ => {}
+            }
+            let hdr = config::hdr_detected(&gamma, headroom);
+            let peak = config::normalized_hdr_metadata_max_nits(config::hdr_target_peak_from_candidates(
+                panel, 0., headroom,
+            ));
+            // The layer has to be in the same primaries as what libmpv draws into it.
+            let p3 = session.string_or("video-params/primaries", "") == "display-p3";
+            let primaries = match (hdr, p3) {
+                (false, _) => "auto",
+                (true, true) => "display-p3",
+                (true, false) => "bt.2020",
+            };
+            let chosen = config::hdr_state_key(hdr, &gamma, primaries, headroom, peak);
+            if std::mem::replace(&mut *self.range.lock().unwrap(), chosen.clone()) == chosen {
+                return None;
+            }
+            // SAFETY: a live view.
+            unsafe { nuvio_video_set_range(self.view, if hdr { peak } else { 0. }, p3) };
+            for (name, value) in config::hdr_target_options(hdr, primaries, peak) {
+                // The release writes an empty `tone-mapping`, which libmpv refuses.
+                if !value.is_empty() {
+                    session.set_string(name, &value);
+                }
+            }
+            Some(chosen)
+        }
+
+        /// On the player's thread, before the session ends.
+        pub(crate) fn detach(&self) {
+            let Some(renderer) = self.renderer.lock().unwrap().take() else {
+                return;
+            };
+            // SAFETY: after `set_draw` nothing draws with it any more, and it goes with its context current.
+            unsafe {
+                nuvio_video_set_draw(self.view, None, ptr::null_mut());
+                renderer.silence();
+                nuvio_video_lock(self.view);
+                drop(renderer);
+                nuvio_video_unlock(self.view);
+            }
+        }
+
+        /// Pictures drawn, pictures passed over while hidden, and the bits of a colour.
+        pub(crate) fn counts(&self) -> (u64, u64, i32) {
+            let (mut drawn, mut skipped, mut depth) = (0, 0, 0);
+            // SAFETY: three numbers of this stack frame.
+            unsafe { nuvio_video_counts(self.view, &mut drawn, &mut skipped, &mut depth) };
+            (drawn, skipped, depth)
+        }
+    }
+
+    impl Drop for VideoSurface {
+        fn drop(&mut self) {
+            self.detach();
+            // SAFETY: given back once. The view goes on the main thread.
+            unsafe { nuvio_video_close(self.view) };
+        }
     }
 }
 

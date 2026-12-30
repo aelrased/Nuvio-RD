@@ -100,10 +100,22 @@ struct Scaled(Rc<dyn Platform>);
 
 impl Platform for Scaled {
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> Result<Box<dyn PlatformWindow>> {
-        // The floating video is the only window of another kind.
+        // PiP uses the display scale even when it opens as an independent normal window.
+        #[cfg(target_os = "linux")]
+        if options.app_id.as_deref() == Some(crate::floating::APP_ID) {
+            let window = self.0.open_window(handle, options)?;
+            if let Err(error) = crate::floating::keep_above(window.as_ref()) {
+                log::warn!("Could not request keep-above for PiP: {error}");
+            }
+            return Ok(window);
+        }
         let app = matches!(options.kind, WindowKind::Normal);
         let window = self.0.open_window(handle, options)?;
-        Ok(if app { Box::new(ScaledWindow(window)) } else { window })
+        Ok(if app {
+            Box::new(ScaledWindow(window))
+        } else {
+            window
+        })
     }
 
     forward! {

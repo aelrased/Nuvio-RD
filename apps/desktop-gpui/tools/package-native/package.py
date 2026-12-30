@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Build a local installer from explicit Nuvio RD artifacts; never build or publish."""
 import argparse
+import datetime
 import hashlib
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -11,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+
+import linux_packages
 
 ROOT = Path(__file__).resolve().parents[4]
 ICONS = ROOT / "apps/desktop-gpui/assets/icons"
@@ -46,94 +50,8 @@ def write(dst, content):
     dst.chmod(0o644)
 
 
-def elf_arch(binary):
-    with binary.open("rb") as stream:
-        header = stream.read(20)
-    if header[:6] != b"\x7fELF\x02\x01" or len(header) != 20:
-        raise ValueError("Linux expects a little-endian 64-bit ELF executable.")
-    arch = {62: "amd64", 183: "arm64"}.get(struct.unpack_from("<H", header, 18)[0])
-    if not arch:
-        raise ValueError("Linux artifacts must target amd64 or arm64.")
-    return arch
-
-
-def linux_engines(given, arch):
-    """Optional Linux Usenet sidecar, installed beside the app binary."""
-    found = {}
-    for path in given:
-        src = artifact(path)
-        if src.name != "nuvio-usenet" or src.name in found:
-            raise ValueError(f"Linux package accepts one nuvio-usenet engine: {src.name}")
-        if elf_arch(src) != arch:
-            raise ValueError(f"Usenet engine architecture does not match the app: {src.name}")
-        found[src.name] = src
-    return found
-
-
 def linux(a, stage, target):
-    binary = artifact(a.binary)
-    arch = elf_arch(binary)
-    engines = linux_engines(a.engine, arch)
-    if "interpreter:" not in output("readelf", "-lW", binary):
-        raise ValueError("Provide a dynamically linked GNU/Linux executable.")
-    versions = re.findall(r"Name: GLIBC_(\d+)\.(\d+)(?:\.(\d+))?\b",
-                          output("readelf", "--version-info", "-W", binary))
-    if not versions:
-        raise ValueError("Cannot determine the linked glibc ABI.")
-    glibc = max(tuple(int(n or 0) for n in version) for version in versions)
-    version = ".".join(map(str, glibc[:2] if glibc[2] == 0 else glibc))
-    glib = "libglib2.0-0t64 | libglib2.0-0"
-    shared = {
-        "libgio-2.0.so.0": glib, "libgobject-2.0.so.0": glib, "libglib-2.0.so.0": glib,
-        "libc.so.6": None, "libm.so.6": None, "libdl.so.2": None, "libpthread.so.0": None,
-        "librt.so.1": None, "ld-linux-x86-64.so.2": None, "ld-linux-aarch64.so.1": None,
-        "libxcb.so.1": "libxcb1", "libxkbcommon.so.0": "libxkbcommon0",
-        "libxkbcommon-x11.so.0": "libxkbcommon-x11-0", "libdbus-1.so.3": "libdbus-1-3",
-        "libgcc_s.so.1": "libgcc-s1", "libwayland-client.so.0": "libwayland-client0",
-        "libfontconfig.so.1": "libfontconfig1", "libX11.so.6": "libx11-6",
-        "libasound.so.2": "libasound2t64 | libasound2", "libvulkan.so.1": "libvulkan1",
-        "libudev.so.1": "libudev1",
-    }
-    sonames = set(re.findall(r"Shared library: \[([^\]]+)\]", output("readelf", "-dW", binary)))
-    if unknown := sonames - shared.keys():
-        raise ValueError(f"Unmapped linked libraries: {', '.join(sorted(unknown))}")
-    deps = {f"libc6 (>= {version})", "libmpv2", "libvulkan1", "libfontconfig1"}
-    deps.update(shared[n] for n in sonames if shared[n])
-    put(binary, stage / "usr/bin/nuvio-rd", 0o755)
-    for name, src in sorted(engines.items()):
-        put(src, stage / "usr/bin" / name, 0o755)
-    put(ICONS / "icon.png", stage / f"usr/share/icons/hicolor/512x512/apps/{APP}.png")
-    put(ROOT / "LICENSE", stage / "usr/share/doc/nuvio-rd/copyright")
-    desktop = (
-        f"[Desktop Entry]\nType=Application\nName={NAME}\nComment=Browse and play media\n"
-        f"Exec=nuvio-rd %f\nIcon={APP}\nTerminal=false\n"
-        "Categories=AudioVideo;Video;Player;\nMimeType=video/mp4;video/x-matroska;video/webm;\n"
-    )
-    write(stage / f"usr/share/applications/{APP}.desktop", desktop)
-    if a.enable_protocol:
-        write(stage / f"usr/share/applications/{APP}.url.desktop", (
-            f"[Desktop Entry]\nType=Application\nName={NAME} (link handler)\n"
-            f"Exec=nuvio-rd --open-uri %u\nIcon={APP}\nNoDisplay=true\nTerminal=false\n"
-            f"MimeType=x-scheme-handler/{SCHEME};\n"
-        ))
-    size = sum(path.stat().st_size for path in stage.rglob("*") if path.is_file())
-    write(stage / "DEBIAN/control", (
-        f"Package: nuvio-rd\nVersion: {VERSION}\nSection: video\nPriority: optional\n"
-        f"Architecture: {arch}\nMaintainer: {a.maintainer}\nInstalled-Size: {(size + 1023) // 1024}\n"
-        f"Depends: {', '.join(sorted(deps))}\nRecommends: mesa-vulkan-drivers\n"
-        "Description: Nuvio RD native desktop frontend\n"
-        " Browse your library and play media with the native Rust desktop client.\n"
-    ))
-    dest = target / f"nuvio-rd_{VERSION}_{arch}.deb"
-    for entry in sorted((stage / "usr/share/applications").glob("*.desktop")):
-        run("desktop-file-validate", entry)
-    # The private build directory may inherit umask 077. Package directories must
-    # remain traversable after installation, including dpkg's control directory.
-    for directory in (stage, *stage.rglob("*")):
-        if directory.is_dir():
-            directory.chmod(0o755)
-    run("dpkg-deb", "--root-owner-group", "--build", stage, dest)
-    return dest
+    return linux_packages.FORMATS[a.format](sys.modules[__name__], a, stage, target)
 
 
 def pe_machine(path, dll):
@@ -518,17 +436,8 @@ def validate_macho_links(path, names, exe_rpaths=(), dylib=False):
     return rpaths
 
 
-def mac_engines(given, arches):
-    """Optional macOS Usenet sidecar, installed beside the app executable."""
-    found = {}
-    for path in given:
-        src = artifact(path)
-        if src.name != "nuvio-usenet" or src.name in found:
-            raise ValueError(f"macOS package accepts one nuvio-usenet engine: {src.name}")
-        if not set(arches) <= set(output("lipo", "-archs", src).split()):
-            raise ValueError(f"Usenet engine does not cover every app architecture: {src.name}")
-        found[src.name] = src
-    return found
+MAC_ENGINES = {"libnuvio_engine.dylib": 0o644, "nuvio-usenet": 0o755}
+MAC_SPEECH = {"libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib"}
 
 
 def mac(a, stage, target):
@@ -538,30 +447,45 @@ def mac(a, stage, target):
     arches = output("lipo", "-archs", binary).strip().split()
     if not arches or not set(arches) <= {"x86_64", "arm64"}:
         raise ValueError("Expected macOS x86_64, arm64, or universal Mach-O.")
-    engines = mac_engines(a.engine, arches)
     bundle = stage / f"{NAME}.app"
     contents = bundle / "Contents"
     put(binary, contents / "MacOS/Nuvio RD", 0o755)
-    for name, src in sorted(engines.items()):
-        put(src, contents / "MacOS" / name, 0o755)
     put(ICONS / "icon.icns", contents / "Resources/Nuvio RD.icns")
     put(ROOT / "LICENSE", contents / "Resources/LICENSE.txt")
-    # Runtime filenames are explicitly enumerated and adjacent to the program for its loader.
-    names = set()
-    for given in a.runtime:
+
+    def add(given, folder, names, mode=0o644):
         src = artifact(given)
-        if not re.fullmatch(r"[a-zA-Z0-9._+-]+\.dylib", src.name) or src.name in names:
+        if not re.fullmatch(r"[a-zA-Z0-9._+-]+", src.name) or src.name in names:
             raise ValueError(f"Invalid or duplicate Mach-O runtime name: {src.name}")
         if not set(arches) <= set(output("lipo", "-archs", src).split()):
             raise ValueError(f"Runtime does not cover every app architecture: {src.name}")
-        put(src, contents / "MacOS" / src.name)
+        put(src, folder / src.name, mode)
         names.add(src.name)
-    if a.runtime and not ({"libmpv.2.dylib", "libmpv.dylib"} & names):
+
+    # Runtime filenames are explicitly enumerated and adjacent to the program for its loader.
+    names, engines, speech = set(), set(), set()
+    for given in a.runtime:
+        if given.suffix != ".dylib":
+            raise ValueError(f"Invalid or duplicate Mach-O runtime name: {given.name}")
+        add(given, contents / "MacOS", names)
+    player = {"libmpv.2.dylib", "libmpv.dylib"} & names
+    if names and not player:
         raise ValueError("Select a libmpv dylib as well as companion dylibs.")
-    if names and not a.runtime_license:
+    for given in a.engine:
+        if given.name not in MAC_ENGINES:
+            raise ValueError(f"Not an engine of the app: {given.name}")
+        add(given, contents / "Resources/binaries", engines, MAC_ENGINES[given.name])
+    for given in a.speech_runtime:
+        add(given, contents / "MacOS/audiosync-runtime", speech)
+    if speech and speech != MAC_SPEECH:
+        raise ValueError(f"Speech needs exactly {', '.join(sorted(MAC_SPEECH))}.")
+    if (names or engines or speech) and not a.runtime_license:
         raise ValueError("Supply the notices for the bundled runtime.")
     if a.runtime_license:
         put(artifact(a.runtime_license), contents / "Resources/RuntimeNotices.txt")
+    if a.licenses:
+        for name, src in licenses_tree(a.licenses).items():
+            put(src, contents / "Resources/licenses" / name)
     # macOS uses a numeric marketing version and the bN suffix for beta builds.
     base, _, beta = VERSION.partition("-beta.")
     build = base + ("b" + beta if beta else "")
@@ -570,6 +494,8 @@ def mac(a, stage, target):
         "CFBundleExecutable": "Nuvio RD", "CFBundleIconFile": "Nuvio RD",
         "CFBundlePackageType": "APPL", "CFBundleShortVersionString": base,
         "CFBundleVersion": build, "NSHighResolutionCapable": True,
+        # As the libraries of the player are built.
+        "LSMinimumSystemVersion": "12.0",
     }
     if a.enable_protocol:
         info["CFBundleURLTypes"] = [{
@@ -578,15 +504,29 @@ def mac(a, stage, target):
             "CFBundleURLSchemes": [SCHEME],
         }]
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
-    exe_rpaths = validate_macho_links(contents / "MacOS/Nuvio RD", names)
-    for lib in sorted(names):
-        validate_macho_links(contents / "MacOS" / lib, names, exe_rpaths, dylib=True)
+    rpaths = set(validate_macho_links(contents / "MacOS/Nuvio RD", names))
+    # The loader also looks where the library that asked for another one looks.
+    for lib in sorted(player) + sorted(names - player):
+        found = validate_macho_links(contents / "MacOS" / lib, names, rpaths, dylib=True)
+        if lib in player:
+            rpaths |= set(found)
+    for lib in sorted(engines):
+        validate_macho_links(contents / "Resources/binaries" / lib, set(), dylib=lib.endswith(".dylib"))
+    for lib in sorted(speech):
+        validate_macho_links(contents / "MacOS/audiosync-runtime" / lib, speech, dylib=True)
+    # A seal without an identity, so that macOS takes the app and its libraries as one. It reports a
+    # downloaded bundle without any seal as damaged.
+    run("codesign", "--force", "--sign", "-", "--timestamp=none", bundle)
+    run("codesign", "--verify", "--deep", "--strict", bundle)
     if a.bundle_only:
         dest = target / bundle.name
         shutil.copytree(bundle, dest)
         return dest
     dest = target / f"Nuvio RD-{VERSION}-{'universal' if len(arches)>1 else arches[0]}.dmg"
-    run("hdiutil", "create", "-volname", NAME, "-srcfolder", stage, "-format", "UDZO", dest)
+    # hdiutil can guess too small a size by itself. What is not used takes no room in the compressed image.
+    size = sum(path.stat().st_size for path in stage.rglob("*") if path.is_file())
+    run("hdiutil", "create", "-volname", NAME, "-srcfolder", stage, "-fs", "HFS+",
+        "-size", f"{size * 5 // 4 // 2**20 + 32}m", "-format", "UDZO", dest)
     return dest
 
 
@@ -600,24 +540,33 @@ def main():
     parser.add_argument("--runtime", action="append", type=Path, default=[])
     parser.add_argument("--runtime-license", type=Path)
     parser.add_argument("--engine", action="append", type=Path, default=[],
-                        help="Linux/macOS: nuvio-usenet; Windows: nuvio_engine.dll or nuvio-usenet.exe.")
+                        help="The torrent or the Usenet engine, for the folder binaries.")
     parser.add_argument("--speech-runtime", action="append", type=Path, default=[],
-                        help="Windows: a DLL of sherpa-onnx, for the folder audiosync-runtime.")
+                        help="A library of sherpa-onnx, for the folder audiosync-runtime.")
     parser.add_argument("--licenses", type=Path,
-                        help="Windows: a folder with the licenses of what is included.")
+                        help="A folder with the licenses of what is included.")
     parser.add_argument("--enable-protocol", action="store_true")
     parser.add_argument("--makensis", default="makensis")
     parser.add_argument("--bundle-only", action="store_true")
+    parser.add_argument("--format", choices=tuple(linux_packages.FORMATS), default="deb",
+                        help="Linux: what to make. A tree has the files alone, for flatpak/build.sh.")
+    parser.add_argument("--libmpv", type=Path, help="AppImage: libmpv.so.2 of this computer.")
+    parser.add_argument("--appimagetool", type=Path)
+    parser.add_argument("--appimage-runtime", type=Path)
+    parser.add_argument("--update-information", help="AppImage: where its partial updates are.")
+    parser.add_argument("--date", default=built_on(), help="Linux: the day of this version, as YYYY-MM-DD.")
     a = parser.parse_args()
     try:
         if not re.fullmatch(r"[A-Za-z0-9 ._+@<>-]{1,125}", a.maintainer):
             raise ValueError("Invalid maintainer field.")
         if a.platform != "macos" and a.bundle_only:
             raise ValueError("--bundle-only is macOS-only.")
-        if a.platform != "windows" and (a.speech_runtime or a.licenses):
-            raise ValueError("--speech-runtime and --licenses are for Windows.")
         if a.platform == "linux" and (a.runtime or a.runtime_license):
-            raise ValueError("Linux supplies the runtime exclusively through package dependencies.")
+            raise ValueError("On Linux libmpv comes from the system, or with --libmpv into an AppImage.")
+        if a.format != "appimage" and (a.libmpv or a.appimagetool or a.appimage_runtime or a.update_information):
+            raise ValueError("--libmpv, --appimagetool, --appimage-runtime and --update-information are for an AppImage.")
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", a.date):
+            raise ValueError("Expected a date as YYYY-MM-DD.")
         binary = artifact(a.binary)
         if a.output.exists() or a.output.is_symlink():
             raise ValueError("Output directory already exists.")
@@ -630,7 +579,8 @@ def main():
             target.mkdir(mode=0o755)
             dest = {"linux": linux, "windows": windows, "macos": mac}[a.platform](a, stage, target)
             if dest.is_file():
-                write(target / "SHA256SUMS", f"{sha256(dest)}  {dest.name}\n")
+                made = sorted(path for path in target.iterdir() if path.is_file())
+                write(target / "SHA256SUMS", "".join(f"{sha256(path)}  {path.name}\n" for path in made))
             write(target / "input.sha256", f"{sha256(binary)}  nuvio-gpui (selected input)\n")
             if a.output.exists() or a.output.is_symlink():
                 raise ValueError("Output directory appeared during packaging.")
@@ -638,6 +588,13 @@ def main():
         print(a.output / dest.name)
     except (OSError, ValueError, subprocess.CalledProcessError) as err:
         parser.exit(1, f"Packaging failed: {err}\n")
+
+
+def built_on():
+    """Today, or the day that a reproducible build names."""
+    given = os.environ.get("SOURCE_DATE_EPOCH")
+    moment = datetime.datetime.fromtimestamp(int(given), datetime.UTC) if given else datetime.datetime.now(datetime.UTC)
+    return moment.date().isoformat()
 
 
 def sha256(path):

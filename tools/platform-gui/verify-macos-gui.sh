@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run only on a fresh isolated GitHub macOS ARM64 runner.
+# Run only on a fresh isolated GitHub macOS runner, with a program for its own processor.
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true ]] || exit 1
 case "${GITHUB_REPOSITORY:-}" in
@@ -7,7 +7,9 @@ case "${GITHUB_REPOSITORY:-}" in
   *) exit 1 ;;
 esac
 [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
-[[ "${RUNNER_OS:-}" == macOS && "${RUNNER_ARCH:-}" == ARM64 && "$(uname -m)" == arm64 ]]
+[[ "${RUNNER_OS:-}" == macOS ]]
+arch="$(uname -m)"
+[[ "${RUNNER_ARCH:-}/$arch" == ARM64/arm64 || "${RUNNER_ARCH:-}/$arch" == X64/x86_64 ]]
 [[ $# == 2 && "$2" =~ ^[0-9a-f]{64}$ ]]
 : "${RUNNER_TEMP:?runner scratch required}"
 [[ -x /usr/bin/sandbox-exec && -x /usr/bin/xcrun ]]
@@ -25,7 +27,7 @@ print(binary)
 PY
 )"
 [[ "$(shasum -a 256 "$binary" | awk '{print $1}')" == "$2" ]]
-[[ "$(lipo -archs "$binary")" == arm64 ]]
+[[ "$(lipo -archs "$binary")" == "$arch" ]]
 base="$(mktemp -d "$RUNNER_TEMP/nuvio-mac-gui.XXXXXXXX")"
 base="$(cd "$base" && pwd -P)"
 root="$base/app-private"

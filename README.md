@@ -23,13 +23,16 @@ A native desktop client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop),
 
 ## Install a beta
 
-Open [Releases](https://github.com/haaihond/NuvioDesktop-rs/releases) and choose an installer under **Assets**. The first beta is unsigned. Verify the source and compare the file hash with `SHA256SUMS` before installing. Use a disposable profile for testing.
+Open [Releases](https://github.com/haaihond/NuvioDesktop-rs/releases) and choose an installer under **Assets**. The first beta is unsigned. Verify the source and compare the file hash with `SHA256SUMS` before installing. Use a disposable profile for testing. The RPM, the AppImage, the Flatpak and the Intel disk image come with the betas after 0.1.0-beta.1. The disk image of that beta needs mpv from Homebrew. Later ones include the playback runtime.
 
 | Platform | Download | Installation |
 | --- | --- | --- |
 | Windows x64 | `Nuvio RD-…-x64-Setup.exe` | Run the installer. It includes the playback runtime. |
 | Debian or Ubuntu x64 | `nuvio-rd_…_amd64.deb` | Install the local file with APT to include system dependencies. |
-| macOS Apple Silicon / Intel | `Nuvio RD-…-arm64.dmg` / `Nuvio RD-…-x86_64.dmg` | Open the disk image and drag Nuvio RD into Applications. The DMG includes libmpv and the Usenet engine. The app is ad-hoc signed and unnotarized, so right-click → Open on first launch. |
+| Fedora or openSUSE x64 | `nuvio-rd-….x86_64.rpm` | Install the local file with DNF or Zypper to include system dependencies. |
+| Other Linux x64 | `Nuvio RD-…-x86_64.AppImage` | Make it executable and run it. It includes the playback runtime and needs glibc 2.39 or newer. |
+| Any Linux x64 with Flatpak | `Nuvio RD-…-x86_64.flatpak` | Run `flatpak install --user` with the local file. It includes the playback runtime. |
+| macOS on Apple Silicon or Intel | `Nuvio RD-…-arm64.dmg` or `Nuvio RD-…-x86_64.dmg` | Open the disk image and drag Nuvio RD into Applications. It includes the playback runtime and needs macOS 12 or newer. The app is ad hoc signed and unnotarized, so right-click → Open on first launch. |
 
 ## Install from source
 

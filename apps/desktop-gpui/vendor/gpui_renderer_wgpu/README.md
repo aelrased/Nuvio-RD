@@ -18,6 +18,8 @@ and the dependency of that. GPUI draws with it on Linux. The changes are marked 
   dark pictures.
 - `src/title_bar.rs` is new. Where the app draws its own title bar it is laid out below the pages, and this puts
   it first as the frame is shown. `draw` calls it, too.
+- `src/settle.rs` is new. The atlas gives back memory on a thread that could outlive the driver when the app closed.
+  `schedule_reclaim_poll_with` in `src/wgpu_atlas.rs` counts it, and the app waits for it at its end.
 
 libmpv draws the player's picture that way (`src/shared_video.rs`). Images without a registered picture take
 the same path as before.

@@ -1072,13 +1072,30 @@ fn play(
         profile.extra_options.push(("hwdec".into(), "no".into()));
     }
     let mut asked = user_agent::Asked::of(&mut cfg);
+    #[cfg(target_os = "macos")]
+    if surface.is_some() {
+        profile
+            .extra_options
+            .push(("gpu-hwdec-interop".into(), "auto".into()));
+    }
+    #[cfg(target_os = "macos")]
+    let session = MpvSession::prepare_render(api, &cfg, &profile);
+    #[cfg(not(target_os = "macos"))]
     let session = match &surface {
         Some(surface) => MpvSession::prepare_window(api, surface.id(), &cfg, &profile),
         None => MpvSession::prepare_render(api, &cfg, &profile),
-    }
-    .map_err(|_| "Could not initialize libmpv.")?;
+    };
+    let session = session.map_err(|_| "Could not initialize libmpv.")?;
     let session = Arc::new(session);
+    #[cfg(not(target_os = "macos"))]
     let windowed = surface.is_some();
+    #[cfg(target_os = "macos")]
+    let windowed = surface.as_ref().is_some_and(|surface| surface.attach(&session));
+    #[cfg(target_os = "macos")]
+    if surface.is_some() && !windowed {
+        log::warn!("video goes through the processor: no OpenGL renderer");
+        session.set_string("hwdec", copying_decoder);
+    }
     // Whether the renderer's pictures stay on the graphics card.
     let shared = AtomicBool::new(on_card);
 
@@ -1498,6 +1515,31 @@ fn play(
                     _ => {}
                 }
                 if last_video_info.is_none_or(|last| last.elapsed() >= Duration::from_secs(2)) {
+                    #[cfg(target_os = "macos")]
+                    if windowed
+                        && let Some(range) =
+                            surface.as_ref().and_then(|surface| surface.match_range(&session))
+                        && diagnostics
+                    {
+                        eprintln!(
+                            "Range: {range} target={}/{}/{}",
+                            session.string_or("target-prim", "?"),
+                            session.string_or("target-trc", "?"),
+                            session.string_or("target-peak", "?")
+                        );
+                    }
+                    #[cfg(target_os = "macos")]
+                    if diagnostics {
+                        let counts = surface.as_ref().map(|surface| surface.counts());
+                        eprintln!(
+                            "Video: at={} layer={counts:?} hwdec={} vo-drops={} decoder-drops={} fps={}",
+                            session.position_ms(),
+                            session.string_or("hwdec-current", "no"),
+                            session.string_or("frame-drop-count", "?"),
+                            session.string_or("decoder-frame-drop-count", "?"),
+                            session.string_or("estimated-vf-fps", "?")
+                        );
+                    }
                     // Query only the owning client thread and suppress unchanged watch updates.
                     let measured = video_diagnostics::VideoDiagnostics::read_mpv(|property| {
                         session.string_or(property, "")
@@ -1637,6 +1679,14 @@ fn play(
         }
         result
     });
+    #[cfg(target_os = "macos")]
+    if let Some(surface) = &surface {
+        surface.detach();
+        if diagnostics {
+            let (drawn, skipped, depth) = surface.counts();
+            eprintln!("Layer: drawn={drawn} skipped={skipped} depth={depth}");
+        }
+    }
     // Whatever else still knows the session finds it closed.
     let ending = Instant::now();
     let ended = session.terminate(Duration::from_secs(3));

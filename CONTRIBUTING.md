@@ -49,9 +49,9 @@ Use the [desktop checklist](docs/testing.md) for interactive changes and [Linux 
 
 ## Automatic checks
 
-[Run Tests](.github/workflows/run-tests.yml) runs on pushes to `main` and pull requests targeting `main`. Separate Ubuntu jobs test the desktop and shared services. Three native builds check Debian packaging, Windows executable branding and the macOS app bundle. A new commit cancels older checks for the same pull request.
+[Run Tests](.github/workflows/run-tests.yml) runs on pushes to `main` and pull requests targeting `main`. Separate Ubuntu jobs test the desktop and shared services, including playback and downloads with generated media. Three native builds check Debian packaging, Windows executable branding and the macOS app bundle. A new commit cancels older checks for the same pull request.
 
-These checks use standard GitHub-hosted runners and a read-only repository token. Checkout discards credentials. Automatic builds use local profiles, receive no repository secrets and upload no binaries. Keep sign-in builds and distribution packages in the manual workflows.
+The [automatic checks](docs/testing.md#automatic-github-checks) also run offscreen journeys and simulated login. All automatic jobs use GitHub-hosted runners and a read-only repository token. Checkout discards credentials. The login job uses a disposable loopback client. Automatic builds receive no repository secrets and upload no binaries. Visual regression comparisons, real sign-in builds and distribution packages run only on manual request.
 
 ## Manual GitHub Actions
 
@@ -60,13 +60,13 @@ Open **Actions**, choose a workflow and select **Run workflow**. Downloads stay 
 | Workflow | Choices | Default |
 | --- | --- | --- |
 | [Build Windows](.github/workflows/windows-installer.yml) | x64 installer, standalone EXE or both | Installer on `main` |
-| [Build Linux](.github/workflows/linux-native.yml) | amd64 Debian package, executable archive or both | Debian package on `main` |
-| [Build macOS](.github/workflows/build-macos.yml) | Apple Silicon app ZIP, DMG or both | App ZIP on `main` |
+| [Build Linux](.github/workflows/linux-native.yml) | amd64 Debian package, RPM, AppImage, Flatpak, all four, or an executable archive | All four packages on `main` |
+| [Build macOS](.github/workflows/build-macos.yml) | App ZIP, DMG or both, for Apple Silicon, Intel or both | App ZIP for both on `main` |
 | [Run Tests](.github/workflows/run-tests.yml) | [Select a Linux test suite](docs/testing.md#manual-test-suites) or run all five | Unit tests |
 
 All three builds default to `profile=dist` with sign-in enabled on `main`.
 Choose `release` for a faster optimized build. Turn off `account` to use only
-a local profile. Linux also supports local builds on other branches.
+a local profile. Linux and macOS also support local builds on other branches.
 
 The build workflows check the selected files. The extra `verify` option runs
 window and playback checks on the fresh build. It defaults on for Linux and

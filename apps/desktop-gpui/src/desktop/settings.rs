@@ -1945,6 +1945,29 @@ pub(super) mod fixture {
         };
         wait_on_art(&mut app, win, 1920);
         let normal = shot(&mut app, win, "home-backdrop-normal-native.png");
+
+        // A scrolled banner extends past its clip. At fractional scale its last
+        // visible row can land a pixel below the gradient. Sample across the
+        // boundary, clear of the fixture's single poster and the scrollbar.
+        let scroll = update(&mut app, win, |v, _| v.app().home.scroll.clone());
+        let scale = 1.18;
+        app.simulate_window_scale_factor_change(win.into(), scale);
+        for offset in [12., 32.] {
+            scroll.set_offset(point(px(0.), px(-offset)));
+            let frame = shot(&mut app, win, &format!("home-hero-scroll-{offset}.png"));
+            assert_eq!(scroll.offset().y, px(-offset));
+            let edge = frame.height() - (offset * scale).round() as u32;
+            for y in edge - 2..=edge + 2 {
+                let pixel = frame.get_pixel(frame.width() * 9 / 10, y);
+                assert!(
+                    pixel.0.iter().all(|c| c.abs_diff(13) <= 3),
+                    "Home hero stripe at scroll {offset}, row {y}: {pixel:?}"
+                );
+            }
+        }
+        scroll.set_offset(point(px(0.), px(0.)));
+        app.simulate_window_scale_factor_change(win.into(), 1.);
+
         choose(&mut app, "Dominant Color", "DominantColor");
         let dominant = shot(&mut app, win, "home-backdrop-dominant-native.png");
         let rgb = update(&mut app, win, |v, _| {

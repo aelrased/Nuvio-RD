@@ -20,6 +20,7 @@ TARGETS = {
     ("win32", "Windows", "X64"): "x86_64-pc-windows-msvc",
     ("linux", "Linux", "X64"): "x86_64-unknown-linux-gnu",
     ("darwin", "macOS", "ARM64"): "aarch64-apple-darwin",
+    ("darwin", "macOS", "X64"): "x86_64-apple-darwin",
 }
 
 

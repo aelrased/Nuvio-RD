@@ -23,7 +23,7 @@ defaults:
     working-directory: apps/desktop-gpui
 jobs:
   unit:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'unit' || inputs.suite == 'all')
+    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'unit' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -36,9 +36,20 @@ jobs:
           node --test ../../tools/log-privacy.test.mjs
           /usr/bin/python3 -B tools/reference-app/test_screen_matrix.py
           /usr/bin/python3 -B tools/reference-app/test_m11_screen_matrix.py
+          /usr/bin/python3 -B tools/test_visual_pair.py
+          /usr/bin/python3 -B ../../tools/paired-observation/test_observe_search_results.py
+      - name: Test desktop smoke, login and journey helpers
+        run: |
+          python3 -B -m unittest discover -s ../../tools/desktop-smoke
+          python3 -B ../../tools/desktop-smoke/test-readiness.py
+          python3 -B ../../tools/synthetic-login/test_login_ocr.py
+          python3 -B ../../tools/synthetic-login/password-grant.py --selftest
+          python3 -B ../../tools/functional-journeys/test_parser.py
       - name: Test build tools and architecture rules
         run: |
           python3 -B -m unittest discover -s tools/package-native
+          python3 -B -m unittest discover -s tools/package-native/windows-shaders
+          python3 -B tools/test_profile_report.py
           python3 -B ../../tools/official-account/test_config.py
           python3 -B ../../tools/msys2-siglevel/test_sigpolicy.py
           python3 -B tools/test_architecture.py
@@ -46,8 +57,19 @@ jobs:
           python3 -B tools/check-architecture.py
       - name: Test the desktop
         run: cargo test --locked
+      - name: Test libmpv playback with generated media
+        run: bash tools/test-playback.sh
+      - name: Verify downloads and playback through local media servers
+        timeout-minutes: 5
+        run: |
+          NUVIO_APP_SMOKE_DIR=$(mktemp -d "$RUNNER_TEMP/downloads.XXXXXXXX")
+          export NUVIO_APP_SMOKE_DIR
+          ffmpeg -v error -f lavfi -i testsrc2=size=160x90:rate=12 -t 10 \
+            -c:v mpeg4 -movflags +faststart "$NUVIO_APP_SMOKE_DIR/clip.mp4"
+          cargo test --locked --bin nuvio-gpui -- --ignored --test-threads=1 \
+            real_desktop_download_file_decodes real_desktop_media_server_
   services:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name != 'workflow_dispatch' || inputs.suite == 'unit' || inputs.suite == 'all')
+    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'unit' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     defaults:
@@ -64,7 +86,7 @@ jobs:
           cargo test --workspace --locked
   native:
     name: Native build (${{ matrix.os }})
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && github.event_name != 'workflow_dispatch'
+    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name == 'push' || github.event_name == 'pull_request')
     strategy:
       fail-fast: false
       matrix:
@@ -115,8 +137,12 @@ jobs:
           python3 -B tools/package-native/package.py macos --binary target/debug/nuvio-gpui --bundle-only --output "$out"
           app="$out/Nuvio RD.app/Contents"
           plutil -lint "$app/Info.plist"
-          test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = Nuvio RD
-          cmp target/debug/nuvio-gpui "$app/MacOS/Nuvio RD"
+          test "$(plutil -extract CFBundleDisplayName raw "$app/Info.plist")" = 'Nuvio RD'
+          codesign --verify --strict "$out/Nuvio RD.app"
+          # The seal of the bundle is in the program, so its bytes differ from the build.
+          uuid() { dwarfdump --uuid "$1" | awk '{print $2}'; }
+          test -n "$(uuid target/debug/nuvio-gpui)"
+          test "$(uuid target/debug/nuvio-gpui)" = "$(uuid "$app/MacOS/Nuvio RD")"
   quality:
     if: github.repository == 'haaihond/NuvioDesktop-rs' && (inputs.suite == 'quality' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
@@ -133,7 +159,7 @@ jobs:
         if: "!cancelled() && steps.setup.outcome == 'success'"
         run: cargo clippy --locked --all-targets -- -D warnings
   journeys:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && (inputs.suite == 'journeys' || inputs.suite == 'all')
+    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'journeys' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -144,14 +170,14 @@ jobs:
       - name: Exercise offscreen app journeys against isolated synthetic services
         run: bash ../../tools/functional-journeys/verify-functional-journeys.sh
   login:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && (inputs.suite == 'login' || inputs.suite == 'all')
+    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'login' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: '0'
     steps:
-      - name: Require main for synthetic login
-        if: github.ref != 'refs/heads/main'
+      - name: Require main for manual synthetic login
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
         working-directory: .
         run: |
           echo 'Run login or all from main to include the isolated login check.' >&2
@@ -175,7 +201,7 @@ jobs:
       - name: Verify the native login form and a synthetic password grant offline
         run: bash ../../.github/scripts/linux-smoke.sh login "$CARGO_TARGET_DIR/debug/nuvio-gpui"
   visual:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && (inputs.suite == 'visual' || inputs.suite == 'all')
+    if: github.repository == 'haaihond/NuvioDesktop-rs' && github.event_name == 'workflow_dispatch' && (inputs.suite == 'visual' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

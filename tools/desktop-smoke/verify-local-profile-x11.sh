@@ -216,19 +216,23 @@ expect 'Account and sync status'
 expect 'Account'
 click 'Account'
 expect 'Account'
-expect 'This installation uses local storage.' phrase
+expect 'Not signed in'
 expect 'Edit profile'
 click 'Edit profile'
-expect 'Edit Profile'
-expect 'This device only'
-expect 'Choose your profile color.'
-expect 'Save'
-click 'Cancel'
+# Its back arrow can be read as part of the line.
+expect 'Edit Profile' phrase
+expect 'Choose an avatar'
+# The page has no button to cancel. Escape leaves it as its arrow does, without saving.
+xdotool key Escape
+# After a key the row that opened it has the focus ring, inside which OCR reads nothing. A pointer that
+# moves takes the ring away.
+xdotool mousemove --window "$win" 800 700
 expect 'Account'
-expect 'This installation uses local storage.' phrase
+expect 'Not signed in'
 expect 'Edit profile'
 # The Settings Account page is dismissed by Escape; verify real root body returns.
 xdotool key Escape
+xdotool mousemove --window "$win" 800 600
 expect 'Search settings...' phrase
 if [[ "$route" == --settings-route ]]; then
   # The focused route ends at the actual Settings root, not an assumed Home.
@@ -241,7 +245,7 @@ else
 fi
 wmctrl -ic "$win"
 for ((i=0;i<150;i++)); do
- if ! kill -0 "$app" 2>/dev/null; then wait "$app"; app=; if [[ "$route" == --settings-route ]]; then echo 'Focused production route: Settings → Account → Edit profile → Cancel → Settings → clean WM close.'; else echo 'Production local-profile route: Home → Settings → Account → Edit profile → Cancel → Settings → Home → clean WM close.'; fi; exit 0; fi
+ if ! kill -0 "$app" 2>/dev/null; then wait "$app"; app=; if [[ "$route" == --settings-route ]]; then echo 'Focused production route: Settings → Account → Edit profile → Escape → Settings → clean WM close.'; else echo 'Production local-profile route: Home → Settings → Account → Edit profile → Escape → Settings → Home → clean WM close.'; fi; exit 0; fi
  sleep .1
 done
 echo 'App failed clean WM close' >&2; exit 1

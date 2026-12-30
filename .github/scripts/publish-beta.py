@@ -1,4 +1,4 @@
-"""Publish a reviewed GitHub prerelease draft from the three trusted dist builds."""
+"""Publish a reviewed GitHub prerelease draft from the trusted dist builds of each platform."""
 import hashlib
 import json
 import os
@@ -13,10 +13,18 @@ import zipfile
 
 REPO = "haaihond/NuvioDesktop-rs"
 DESKTOP = Path("apps/desktop-gpui")
+# The workflow of each platform, and which files are in each of its artifacts.
 PLATFORMS = {
-    "windows": ("windows-installer.yml", "windows-x64-installer", "Nuvio RD-{}-x64-Setup.exe"),
-    "linux": ("linux-native.yml", "linux-amd64-deb", "nuvio-rd_{}_amd64.deb"),
-    "macos": ("build-macos.yml", "macos-arm64-dmg", "Nuvio RD-{}-arm64.dmg"),
+    "windows": ("windows-installer.yml", {"windows-x64-installer": ["Nuvio RD-{}-x64-Setup.exe"]}),
+    "linux": ("linux-native.yml", {
+        "linux-amd64-all": ["nuvio-rd_{}_amd64.deb", "nuvio-rd-{}.x86_64.rpm", "Nuvio RD-{}-x86_64.AppImage",
+                            "Nuvio RD-{}-x86_64.AppImage.zsync"],
+        "linux-amd64-flatpak": ["Nuvio RD-{}-x86_64.flatpak"],
+    }),
+    "macos": ("build-macos.yml", {
+        "macos-arm64-dmg": ["Nuvio RD-{}-arm64.dmg"],
+        "macos-x86_64-dmg": ["Nuvio RD-{}-x86_64.dmg"],
+    }),
 }
 
 
@@ -54,18 +62,30 @@ def validate_source(source, tests):
                       f"Rebuild after changing {name}")
 
 
-def inspect_package(platform, file, version):
+def inspect_package(file, version):
+    # What each kind of file begins with.
+    marks = {".rpm": (0, b"\xed\xab\xee\xdb"), ".AppImage": (0, b"\x7fELF\x02\x01"),
+             ".flatpak": (0, b"flatpak\0\1\0\x89\xe5")}
     with file.open("rb") as stream:
-        if platform == "windows":
+        if mark := marks.get(file.suffix):
+            check(stream.read(len(mark[1])) == mark[1], "Unexpected contents of " + file.name)
+            if file.suffix == ".AppImage":
+                stream.seek(8)
+                check(stream.read(3) == b"AI\x02", "Invalid AppImage")
+        elif file.suffix == ".zsync":
+            check(f"\nFilename: {file.stem}\n".encode() in stream.read(1024), "Unexpected zsync file")
+        elif file.suffix == ".exe":
             # The NSIS bootstrap can be a 32-bit process with a 64-bit payload.
             check(stream.read(2) == b"MZ", "Invalid Windows installer")
             stream.seek(60)
             stream.seek(int.from_bytes(stream.read(4), "little"))
             check(stream.read(4) == b"PE\0\0", "Invalid PE header")
-        elif platform == "macos":
+        elif file.suffix == ".dmg":
             stream.seek(-512, 2)
             check(stream.read(4) == b"koly", "Invalid DMG trailer")
         else:
+            check(file.suffix == ".deb", "Unexpected kind of package: " + file.name)
+
             def field(key):
                 return subprocess.check_output(["dpkg-deb", "-f", file, key], text=True).strip()
             check(field("Package") == "nuvio-rd" and field("Version") == version
@@ -74,7 +94,7 @@ def inspect_package(platform, file, version):
 
 
 def collect(base, platform, run_id, source, version):
-    workflow, stem, template = PLATFORMS[platform]
+    workflow, artifacts = PLATFORMS[platform]
     run = api(f"actions/runs/{run_id}")
     check(run["head_sha"] == source and run["head_branch"] == "main"
           and run["head_repository"]["full_name"] == REPO and run["event"] == "workflow_dispatch"
@@ -82,31 +102,47 @@ def collect(base, platform, run_id, source, version):
     if run["conclusion"] != "success":
         # The account-screen check is repeated against this exact DEB on a read-only runner.
         check(platform == "linux" and run["conclusion"] == "failure", f"Unsuccessful {platform} build")
-        job, = api(f"actions/runs/{run_id}/jobs")["jobs"]
-        failed = [s["name"] for s in job["steps"] if s["conclusion"] not in {"success", "skipped"}]
+        jobs = api(f"actions/runs/{run_id}/jobs")["jobs"]
+        failed = [s["name"] for job in jobs for s in job["steps"] if s["conclusion"] not in {"success", "skipped"}]
         check(failed == ["Check the expected start screen and shutdown on Wayland"], "Other Linux failure")
     entries = api(f"actions/runs/{run_id}/artifacts")["artifacts"]
-    artifact, = [a for a in entries if a["name"] == f"{stem}-account-dist-{source}" and not a["expired"]]
-    zip_path = base / (platform + ".zip")
+    return [file for stem, templates in artifacts.items()
+            for file in unpack(base, entries, f"{stem}-account-dist-{source}", [t.format(version) for t in templates],
+                               version)]
+
+
+def unpack(base, entries, title, names, version):
+    artifact, = [a for a in entries if a["name"] == title and not a["expired"]]
+    zip_path = base / (title + ".zip")
     with zip_path.open("wb") as target:
         subprocess.run(["gh", "api", f"repos/{REPO}/actions/artifacts/{artifact['id']}/zip"],
                        check=True, stdout=target)
-    check("sha256:" + checksum(zip_path) == artifact["digest"], f"Wrong {platform} artifact digest")
-    name = template.format(version)
-    file = base / name
-    # Copy only the expected installer, never execute anything from the archive.
+    check("sha256:" + checksum(zip_path) == artifact["digest"], f"Wrong artifact digest of {title}")
+    files = []
+    # Copy only the expected installers, never execute anything from the archive.
     with zipfile.ZipFile(zip_path) as z:
-        check(sorted(z.namelist()) == sorted([name, "SHA256SUMS"]), "Unexpected archive entries")
-        check(z.getinfo("SHA256SUMS").file_size < 4096 and 0 < z.getinfo(name).file_size < 500_000_000,
-              "Unexpected archive size")
-        sums = z.read("SHA256SUMS").decode("utf-8-sig").strip()
-        match = re.fullmatch(r"([a-fA-F0-9]{64})\s+\*?(?:\./)?" + re.escape(name), sums)
-        with z.open(name) as src, file.open("xb") as dest:
-            shutil.copyfileobj(src, dest)
-    check(match and match[1].lower() == checksum(file), "Wrong checksum for " + name)
-    inspect_package(platform, file, version)
-    print(f"Verified {name}   {file.stat().st_size} bytes   SHA256 {checksum(file)}", flush=True)
-    return file
+        check(sorted(z.namelist()) == sorted([*names, "SHA256SUMS"]), "Unexpected archive entries")
+        check(z.getinfo("SHA256SUMS").file_size < 4096, "Unexpected archive size")
+        sums = z.read("SHA256SUMS").decode("utf-8-sig").split("\n")
+        rows = [re.fullmatch(r"([a-fA-F0-9]{64})\s+\*?(?:\./)?(\S+)\s*", row) for row in sums if row.strip()]
+        check(all(rows) and sorted(row[2] for row in rows) == sorted(names), "Unexpected list of checksums")
+        listed = {row[2]: row[1].lower() for row in rows}
+        for name in names:
+            check(0 < z.getinfo(name).file_size < 500_000_000, "Unexpected archive size")
+            file = base / name
+            with z.open(name) as src, file.open("xb") as dest:
+                shutil.copyfileobj(src, dest)
+            check(listed[name] == checksum(file), "Wrong checksum for " + name)
+            inspect_package(file, version)
+            print(f"Verified {name}   {file.stat().st_size} bytes   SHA256 {checksum(file)}", flush=True)
+            files.append(file)
+    zip_path.unlink()
+    return files
+
+
+def debian(files):
+    package, = [file for file in files if file.suffix == ".deb"]
+    return package
 
 
 def publish(base, spec):
@@ -130,18 +166,19 @@ def publish(base, spec):
 
     existing = draft_assets()
     validate_source(source, runs["tests"])
-    packages = {p: collect(base, p, runs[p], source, version) for p in PLATFORMS}
-    check(checksum(packages["linux"]) == os.environ["VERIFIED_DEB"], "Linux package changed after verification")
+    built = {p: collect(base, p, runs[p], source, version) for p in PLATFORMS}
+    check(checksum(debian(built["linux"])) == os.environ["VERIFIED_DEB"], "Linux package changed after verification")
+    packages = [file for files in built.values() for file in files]
     out = base / "release"
     stage = DESKTOP / "tools/package-native/stage_release.py"
-    subprocess.run([sys.executable, "-B", stage, "--output", out, *packages.values()], check=True)
+    subprocess.run([sys.executable, "-B", stage, "--output", out, *packages], check=True)
     metadata = out / "gpui-release.json"
     data = json.loads(metadata.read_text())
     data.update(authorization="manual-download-only", channel="beta", tag=tag, source_commit=source)
     metadata.write_text(json.dumps(data, indent=2) + "\n")
     subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=out, check=True)
     files = {f.name: f for f in out.iterdir()}
-    check(set(files) == {*(p.name for p in packages.values()), "SHA256SUMS", metadata.name},
+    check(set(files) == {*(p.name for p in packages), "SHA256SUMS", metadata.name},
           "Unexpected staged assets")
 
     def verify(assets):
@@ -175,7 +212,7 @@ if __name__ == "__main__":
         if sys.argv[1:] == ["--linux-only"]:
             run_id = config["runs"]["linux"]
             check(type(run_id) is int and run_id > 0, "Invalid Linux run ID")
-            package = collect(Path(work), "linux", run_id, config["source"], config["version"])
-            shutil.copyfile(package, Path(os.environ["RUNNER_TEMP"]) / "installer.deb")
+            files = collect(Path(work), "linux", run_id, config["source"], config["version"])
+            shutil.copyfile(debian(files), Path(os.environ["RUNNER_TEMP"]) / "installer.deb")
         else:
             publish(Path(work), config)

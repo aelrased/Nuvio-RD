@@ -12,7 +12,7 @@ case "$1" in
   build|login)
     packages+=(dbus-x11 xvfb xauth openbox wmctrl x11-utils xdotool imagemagick tesseract-ocr tesseract-ocr-eng)
     if [[ "$1" == build ]]; then
-      packages+=(desktop-file-utils sway swaybg grim)
+      packages+=(desktop-file-utils sway swaybg grim rpm patchelf zsync)
     fi ;;
   visual) packages+=(tesseract-ocr tesseract-ocr-eng) ;;
   services) packages+=(libgtk-3-dev) ;;

@@ -37,6 +37,18 @@ class StageReleaseTests(unittest.TestCase):
             self.assertEqual(row["sha256"], hashlib.sha256(written).hexdigest())
             self.assertIn(f"{row['sha256']}  {row['file']}", checksum_lines)
 
+    def test_every_format_of_a_platform_is_listed_by_itself(self):
+        v = "1.2.3-beta.1"
+        names = [f"nuvio-rd_{v}_amd64.deb", f"nuvio-rd-{v}.x86_64.rpm", f"Nuvio RD-{v}-x86_64.AppImage",
+                 f"Nuvio RD-{v}-x86_64.AppImage.zsync", f"Nuvio RD-{v}-x86_64.flatpak",
+                 f"Nuvio RD-{v}-arm64.dmg", f"Nuvio RD-{v}-x86_64.dmg"]
+        stage([self.artifact(name) for name in names], self.out, v)
+        rows = json.loads((self.out / "gpui-release.json").read_text(encoding="utf-8"))["artifacts"]
+        self.assertEqual({row["file"] for row in rows}, set(names))
+        self.assertEqual([(row["platform"], row["arch"], row["format"]) for row in rows], [
+            ("linux", "amd64", form) for form in ("appimage", "appimage-zsync", "deb", "flatpak", "rpm")
+        ] + [("macos", "arm64", "dmg"), ("macos", "x86_64", "dmg")])
+
     def test_rejects_tauri_wrong_version_empty_duplicates_and_clobber(self):
         tauri = self.artifact("NuvioDesktop-rs_1.2.3_amd64.deb")
         wrong = self.artifact("nuvio-rd_1.2.4_amd64.deb")

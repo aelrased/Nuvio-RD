@@ -17,7 +17,8 @@ offscreen-fixtures = ["gpui_platform/test-support", "nuvio-sync/offscreen-fixtur
 
 [dependencies]
 gpui = "=0.3.0"
-gpui_platform = { version = "=0.3.0", features = ["wayland", "x11", "runtime_shaders"] }
+# Without `font-kit`, GPUI draws no text at all on macOS.
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 image = { version = "0.25", default-features = false, features = ["gif", "webp"] }
 nuvio-core = { path = "../../crates/nuvio-core" }
 nuvio-controller = { path = "../../crates/nuvio-controller" }
@@ -81,6 +82,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
 zbus = "5"
 gpui_renderer_wgpu = "=0.3.0"
 libloading = "0.8"
@@ -112,6 +114,8 @@ gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 serde_json = "1"
 # Puts the C++ runtime into the program: a new Windows does not have it. The Tauri build does the same.
 static_vcruntime = "3"
+# The view that libmpv draws into on macOS (`native/macos/video_layer.m`).
+cc = "1"
 winresource = "0.1"
 
 [dev-dependencies]

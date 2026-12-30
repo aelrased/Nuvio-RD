@@ -25,11 +25,16 @@ def labels(rows,width,height,stage,baseline=None):
     for r in rows:
         if r['level']=='5' and r['text'].strip():
             lines[tuple(r[k] for k in ('page_num','block_num','par_num','line_num'))].append(r)
-    found={k:[] for k in FIXED}; suffix=[]
+    found={k:[] for k in FIXED}; suffix=[]; caret=set()
     for line in lines.values():
+        # The icon in front of a field is read as a sign of its own.
+        while len(line)>1 and not any(c.isalnum() for c in line[0]['text']): line.pop(0)
         # Never discard low-confidence words before matching entire lines: a weak
         # 'with Link' must not transform that other control into exact 'Sign In'.
         text=' '.join(r['text'].strip('….,:').casefold() for r in line)
+        # The caret of an empty field stands right before its label.
+        if text[:1] in ('[','|') and text[1:] in ('email','password'):
+            text=text[1:]; caret.add(text)
         if text in FIXED:
             found[text].append(union(line,width,height))
         elif text=='with link':
@@ -41,7 +46,8 @@ def labels(rows,width,height,stage,baseline=None):
     if baseline is not None:
         # A visible fixed anchor must be at its initial position, or fail closed.
         for k,b in boxes.items():
-            if max(abs(x-y) for x,y in zip(b,baseline[k]))>3:
+            # The caret is a little taller than the label, and part of its box.
+            if any(abs(x-y)>(8 if k in caret and i%2 else 3) for i,(x,y) in enumerate(zip(b,baseline[k]))):
                 raise ValueError('fixed anchor moved')
     else:
         if stage!='initial': raise ValueError('missing baseline')

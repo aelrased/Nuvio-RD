@@ -7,8 +7,7 @@ from collections import defaultdict
 
 LABELS = ("Home", "No content sources", "Add an addon", "Search settings...",
           "Settings", "You", "Account", "Account and sync status",
-          "This installation uses local storage.", "Edit profile",
-          "This device only", "Choose your profile color.", "Save", "Cancel")
+          "Not signed in", "Edit profile", "Choose an avatar")
 NAV = ("Home", "Settings")
 # Diagnostics-only fixed labels; not added to targeting allowlist.
 DIAGNOSTIC_LABELS = LABELS + ("Search", "Library", "Discover", "Addons", "Profiles",

@@ -19,7 +19,9 @@ offscreen tests. For other platforms, use the [native build guide](../apps/deskt
 
 ## Automatic GitHub checks
 
-Pushes to `main` and pull requests targeting `main` run the unit suite, including log privacy and the screenshot-independent visual verifier tests. The desktop and root workspaces use separate Ubuntu runners. In parallel, the native build jobs compile a local-profile build on each platform.
+Pushes to `main` and pull requests targeting `main` run the unit suite. The desktop and root workspaces use separate Ubuntu runners. The desktop job also tests the login, journey, window and visual comparison helpers. It generates local media for libmpv playback, movie and episode downloads, and streaming and offline playback through a simulated media server. These tests run separately from the default Rust tests because they need FFmpeg, libmpv and disposable fixtures.
+
+In parallel, the native build jobs compile a local-profile build on each platform.
 
 | Host | Check |
 | --- | --- |
@@ -27,7 +29,9 @@ Pushes to `main` and pull requests targeting `main` run the unit suite, includin
 | Windows Server 2022 | Compile against the installed SDK and verify the product name and file description |
 | macOS 15 | Assemble an app bundle, validate its property list and compare the executable to the build output |
 
-These checks leave installer, hardware playback and sign-in verification to the [manual build workflows](../CONTRIBUTING.md#manual-github-actions).
+Pull requests targeting `main` and pushes to `main` also run `journeys` and `login`. These jobs exercise offscreen app interactions and the native login form against isolated local services. Both jobs count toward the successful push run required for beta publishing.
+
+Run `quality` manually for formatting and Clippy. Use the [manual build workflows](../CONTRIBUTING.md#manual-github-actions) to verify distribution packages and sign-in builds.
 
 ## Manual test suites
 
@@ -36,14 +40,15 @@ Ubuntu runners. Choose the smallest suite that covers the change.
 
 | Suite | Coverage |
 | --- | --- |
-| `unit` | Desktop and shared Rust tests, packaging tools, client configuration, package policy and architecture checks |
+| `unit` | Desktop and shared Rust tests, generated-media playback and downloads, test helpers, packaging tools, client configuration, package policy and architecture checks |
 | `quality` | Desktop formatting and Clippy with warnings treated as errors |
 | `journeys` | Offscreen GPUI interactions against isolated synthetic services |
 | `login` | A disposable client and a simulated password grant with only loopback networking. The binary stays on the runner. |
 | `visual` | Search comparison against the pinned reference and native startup checks. Only numeric results are uploaded. |
 | `all` | All five manual suites |
 
-Use `main` for `login` and `all`. To check a packaged app or native playback,
+Visual regression comparisons run only when you manually select `visual` or `all`.
+Use `main` for manual runs of `login` and `all`. To check a packaged app or native playback,
 select `verify` in the matching [platform build](../CONTRIBUTING.md#manual-github-actions).
 
 ## Historical visual comparisons

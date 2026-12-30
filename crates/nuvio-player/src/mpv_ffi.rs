@@ -909,6 +909,8 @@ impl MpvRenderContext {
         };
         let mut flip_y: c_int = 1;
         let mut depth = depth;
+        // The layer on macOS may draw on the main thread, which must not wait for a picture's time.
+        let mut block = c_int::from(!cfg!(target_os = "macos"));
         let mut params = [
             MpvRenderParam {
                 kind: MPV_RENDER_PARAM_OPENGL_FBO,
@@ -921,6 +923,42 @@ impl MpvRenderContext {
             MpvRenderParam {
                 kind: MPV_RENDER_PARAM_DEPTH,
                 data: (&mut depth as *mut c_int).cast(),
+            },
+            MpvRenderParam {
+                kind: 12, // MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME
+                data: (&mut block as *mut c_int).cast(),
+            },
+            MpvRenderParam {
+                kind: MPV_RENDER_PARAM_INVALID,
+                data: ptr::null_mut(),
+            },
+        ];
+        // SAFETY: valid render context and terminated params.
+        status(unsafe { render(self.raw, params.as_mut_ptr()) })
+    }
+
+    /// Acknowledges a frame without drawing it, for a host that is not on screen.
+    pub fn skip(&self) -> Result<(), c_int> {
+        let render = self.api.render_context_render.ok_or(MPV_ERROR_UNINITIALIZED)?;
+        let mut fbo = MpvOpenGlFbo {
+            fbo: 0,
+            w: 1,
+            h: 1,
+            internal_format: 0,
+        };
+        let (mut skip, mut block): (c_int, c_int) = (1, 0);
+        let mut params = [
+            MpvRenderParam {
+                kind: MPV_RENDER_PARAM_OPENGL_FBO,
+                data: (&mut fbo as *mut MpvOpenGlFbo).cast(),
+            },
+            MpvRenderParam {
+                kind: 12, // MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME
+                data: (&mut block as *mut c_int).cast(),
+            },
+            MpvRenderParam {
+                kind: 13, // MPV_RENDER_PARAM_SKIP_RENDERING
+                data: (&mut skip as *mut c_int).cast(),
             },
             MpvRenderParam {
                 kind: MPV_RENDER_PARAM_INVALID,

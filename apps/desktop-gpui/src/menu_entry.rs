@@ -1,7 +1,10 @@
 //! The entry in the applications menu of a Linux desktop. The desktop knows a window by its `app_id`, and
 //! takes the name and the icon of the app from the entry of that name: without one it shows the id and a
 //! cogwheel. Nothing installs this build, so it writes the entry itself, for its user only.
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 const ICON: &[u8] = include_bytes!("../assets/app_icons/app_icon_original_transparent.png");
 
@@ -21,9 +24,18 @@ pub(crate) fn install(id: &str) {
     let (Some(home), Ok(program), false) = (home, std::env::current_exe(), packaged) else {
         return;
     };
+    let program = started(program, of("APPDIR"), of("APPIMAGE"));
     if let Err(error) = write(&home, id, &program) {
         log::warn!("no entry in the applications menu: {error}");
     }
+}
+
+/// What starts this copy again. An AppImage runs from a folder that is gone once it ends.
+fn started(program: PathBuf, folder: Option<OsString>, image: Option<OsString>) -> PathBuf {
+    let image = image.map(PathBuf::from).filter(|image| image.is_absolute());
+    let folder = folder.map(PathBuf::from).filter(|folder| folder.is_absolute());
+    let inside = folder.is_some_and(|folder| program.starts_with(folder));
+    image.filter(|_| inside).unwrap_or(program)
 }
 
 fn entry(data: &Path, id: &str) -> PathBuf {
@@ -87,6 +99,20 @@ fn text(id: &str, program: &str, icon: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_appimage_is_started_by_its_own_file() {
+        let inside = PathBuf::from("/tmp/.mount_abc/usr/lib/nuvio-rd/nuvio-rd");
+        let folder = OsString::from("/tmp/.mount_abc");
+        let image = OsString::from("/home/a/Nuvio.AppImage");
+        let both = started(inside.clone(), Some(folder.clone()), Some(image.clone()));
+        assert_eq!(both, Path::new("/home/a/Nuvio.AppImage"));
+        // Another program that is an AppImage started this one.
+        let installed = PathBuf::from("/usr/lib/nuvio-rd/nuvio-rd");
+        let other = started(installed.clone(), Some(folder.clone()), Some(image));
+        assert_eq!(other, installed);
+        assert_eq!(started(inside.clone(), Some(folder), None), inside);
+    }
 
     #[test]
     fn the_entry_starts_this_copy_and_is_written_once() {

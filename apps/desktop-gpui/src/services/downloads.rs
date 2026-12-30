@@ -807,14 +807,15 @@ mod tests {
     struct Provider {
         base: String,
         requests: Arc<Mutex<Vec<String>>>,
-        open: Arc<Mutex<Vec<TcpStream>>>,
+        open: tokio::sync::mpsc::UnboundedReceiver<TcpStream>,
     }
     impl Provider {
         fn serve(first: usize) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
-            let (requests, open): (Arc<Mutex<Vec<String>>>, _) = Default::default();
-            let (seen, kept): (_, Arc<Mutex<Vec<TcpStream>>>) = (Arc::clone(&requests), Arc::clone(&open));
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let seen = requests.clone();
+            let (keep, open) = tokio::sync::mpsc::unbounded_channel();
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { return };
@@ -852,12 +853,21 @@ mod tests {
                     let end = if from == 0 { first } else { size };
                     stream.write_all(&VIDEO[from..end]).unwrap();
                     stream.flush().unwrap();
-                    if end < size {
-                        kept.lock().unwrap().push(stream);
+                    if end < size && keep.send(stream).is_err() {
+                        return;
                     }
                 }
             });
             Self { base, requests, open }
+        }
+        // The client can write the partial file before the server hands us the socket.
+        // Wait for that specific response so the disconnect cannot be lost.
+        async fn disconnect_next(&mut self) {
+            let stream = tokio::time::timeout(Duration::from_secs(8), self.open.recv())
+                .await
+                .expect("timed out waiting for a partial response")
+                .expect("provider stopped before sending a partial response");
+            drop(stream);
         }
         fn row(&self) -> StreamItem {
             let headers = [("Authorization".to_owned(), "made-up".to_owned())];
@@ -907,7 +917,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_download_goes_on_after_a_restart_from_where_it_was() {
-        let provider = Provider::serve(6);
+        let mut provider = Provider::serve(6);
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().join("downloads");
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
@@ -920,8 +930,10 @@ mod tests {
         let id = items[0].id.clone();
         assert_eq!(items[0].status, DownloadStatus::Downloading);
         // The app closes in the middle of it.
-        drop(provider.open.lock().unwrap().drain(..));
-        lock(&first.0.running).remove(&id).unwrap().task.abort();
+        let task = lock(&first.0.running).remove(&id).unwrap().task;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        provider.disconnect_next().await;
 
         let second = Downloads::open(data.clone(), root.clone());
         assert_eq!(second.items().unwrap()[0].status, DownloadStatus::Paused);
@@ -964,7 +976,9 @@ mod tests {
             let files = std::fs::read_dir(folder.path()).unwrap();
             // The folder of Windows learns how long a file is when it is closed, the file knows at once.
             let length = |file: std::io::Result<std::fs::DirEntry>| std::fs::metadata(file.unwrap().path());
-            let begun = files.filter_map(|file| length(file).ok()).filter(|file| file.len() == 4);
+            let begun = files
+                .filter_map(|file| length(file).ok())
+                .filter(|file| file.len() == 4);
             items.iter().all(|item| item.downloaded_bytes == 0) && begun.count() == 2
         })
         .await;
@@ -1001,7 +1015,7 @@ mod tests {
                 self.1.fetch_sub(1, Ordering::SeqCst);
             }
         }
-        let provider = Provider::serve(6);
+        let mut provider = Provider::serve(6);
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());
@@ -1060,7 +1074,7 @@ mod tests {
 
         for item in [&first, &second] {
             until(&downloads, has(item, 6)).await;
-            drop(provider.open.lock().unwrap().drain(..));
+            provider.disconnect_next().await;
             until(&downloads, |items| {
                 items
                     .iter()

@@ -4794,6 +4794,7 @@ dependencies = [
 name = "nuvio-gpui"
 version = "0.1.13"
 dependencies = [
+ "cc",
  "chrono",
  "dirs",
  "fast_image_resize",
@@ -4838,6 +4839,7 @@ dependencies = [
  "uuid",
  "windows 0.62.2",
  "winresource",
+ "x11rb",
  "zbus 5.19.0",
 ]
 

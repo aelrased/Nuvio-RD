@@ -223,18 +223,26 @@ fn backdrop(
             |piece| preview.piece(piece).expect("a trailer that plays has a frame"),
         ));
     }
-    let fall = |from: f32, to: f32| {
-        linear_gradient(
-            180.,
-            linear_color_stop(shade(from), 0.),
-            linear_color_stop(shade(to), 1.),
-        )
-    };
+    let top = linear_gradient(
+        180.,
+        linear_color_stop(shade(0.82), 0.),
+        linear_color_stop(shade(0.), 1.),
+    );
     let edge = || div().absolute().left_0().right_0();
-    view.child(edge().top_0().h(px(160.)).bg(fall(0.82, 0.)))
+    view.child(edge().top_0().h(px(160.)).bg(top))
         .child(side_shade(stripes, full, color, &BANNER_SIDE, 1.))
         .when(!cinematic, |view| {
-            view.child(edge().bottom_0().h(px(300.)).bg(fall(0., 1.)))
+            // GPUI rounds the clip outwards and the gradient to the nearest pixel.
+            // Cover the extra row while keeping the original 300 px fade.
+            const FADE: f32 = 300.;
+            const OVERDRAW: f32 = 1.;
+            let height = FADE + OVERDRAW;
+            let bottom = linear_gradient(
+                180.,
+                linear_color_stop(shade(0.), 0.),
+                linear_color_stop(shade(1.), FADE / height),
+            );
+            view.child(edge().bottom(px(-OVERDRAW)).h(px(height)).bg(bottom))
                 .when(faded > 0., |view| {
                     view.child(div().absolute().inset_0().bg(shade(faded)))
                 })

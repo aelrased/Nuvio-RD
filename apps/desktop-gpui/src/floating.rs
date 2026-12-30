@@ -1,7 +1,6 @@
 //! The frame of the floating window (Picture-in-Picture): none of its own, in front of the other
 //! windows and in the shape of the video, as `crates/nuvio-platform/src/pip.rs` makes it for the
-//! release. On Windows that takes a few messages GPUI has no option for. Elsewhere the window has
-//! what GPUI offers: no title bar, above its main window, and moved and resized by its edges.
+//! release. Windows uses a native frame, macOS a floating panel and X11 a keep-above request.
 use gpui::{Bounds, Pixels, Window, point, px, size};
 
 #[allow(dead_code)]
@@ -14,6 +13,36 @@ pub(crate) use native::Frame;
 
 /// `PIP_RESIZE_BORDER` in `controls.js`.
 const EDGE: f32 = 8.;
+
+/// A stable identifier for Linux window rules, independent of the localized PiP title.
+#[cfg(target_os = "linux")]
+pub(crate) const APP_ID: &str = "io.github.haaihond.NuvioRs.PiP";
+
+/// GPUI maps the window after Platform::open_window returns. Set the initial EWMH state
+/// before then. Native Wayland leaves stacking to the compositor.
+#[cfg(target_os = "linux")]
+pub(crate) fn keep_above(window: &dyn gpui::PlatformWindow) -> gpui::private::anyhow::Result<()> {
+    use raw_window_handle::RawWindowHandle;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let RawWindowHandle::Xcb(handle) = window.window_handle()?.as_raw() else {
+        return Ok(());
+    };
+    let (connection, _) = x11rb::connect(None)?;
+    let state = connection.intern_atom(false, b"_NET_WM_STATE")?;
+    let above = connection.intern_atom(false, b"_NET_WM_STATE_ABOVE")?;
+    connection
+        .change_property32(
+            PropMode::APPEND,
+            handle.window.get(),
+            state.reply()?.atom,
+            AtomEnum::ATOM,
+            &[above.reply()?.atom],
+        )?
+        .check()?;
+    Ok(())
+}
 
 /// Bottom right in what a display has free (`computeDefaultBounds`).
 pub(crate) fn place(free: Bounds<Pixels>, ratio: f32) -> Bounds<Pixels> {

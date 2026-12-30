@@ -87,15 +87,17 @@ done
 echo 'Expected child PID owns a single foreground visible xdg-shell view on the isolated headless output.'
 check_screen() {
   # Recognize the initial screen offline. Never enter or submit credentials.
+  convert "$base/frame.png" -colorspace Gray -resize 180% -negate "$base/form.png" || return 1
+  local psm
   if [[ "$mode" == local ]]; then
-    timeout 10s tesseract "$base/frame.png" "$base/ocr" -l eng --psm 11 >/dev/null 2>&1 || return 1
-    python3 "$helper" labels "$base/ocr.txt"
-    return
+    for psm in 11 6; do
+      timeout 10s tesseract "$base/form.png" "$base/ocr" -l eng --psm "$psm" >/dev/null 2>&1 || continue
+      if python3 "$helper" labels "$base/ocr.txt"; then return 0; fi
+    done
+    return 1
   fi
   # This is read-only. The synthetic login test separately checks exact click targets.
   # Icons can be read as part of a field label, so look for several independent landmarks.
-  convert "$base/frame.png" -colorspace Gray -resize 180% -negate "$base/form.png" || return 1
-  local psm
   for psm in 11 6; do
     timeout 10s tesseract "$base/form.png" "$base/ocr" -l eng --psm "$psm" >/dev/null 2>&1 || continue
     if python3 - "$base/ocr.txt" <<'PY'

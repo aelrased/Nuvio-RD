@@ -29,6 +29,8 @@ Without an argument the normal app opens; **Settings → Player → Open local v
 
 The debug build also accepts `NUVIO_LIBMPV_PATH` pointing to an absolute, trusted libmpv library. The app loads libmpv directly. You provide the runtime. Building and running the player requires no Node.js installation.
 
+On macOS libmpv draws into an OpenGL layer under the window's contents, and HDR goes to screens that have the range for it. `NUVIO_GPUI_VIDEO=software` copies the frames through GPUI instead. `NUVIO_GPUI_HDR=off` tones HDR down on every screen, and `force` sends it to any.
+
 A gamepad works on Linux and Windows unless it is turned off in the settings, and only
 while the main window is in front. The arrows and Tab lead through the pages too. No real
 gamepad was used in the tests.

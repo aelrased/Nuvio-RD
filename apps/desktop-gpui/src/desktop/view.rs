@@ -568,7 +568,7 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let root = root.children(back.map(|pad| super::details::overlay(pad, cx)));
     let root = root
         .when_some(main.filter(|_| side), |r, selected| {
-            r.relative().child(super::shell::sidebar(a, selected, height, cx))
+            r.relative().child(super::shell::sidebar(a, selected, height, window, cx))
         })
         .when_some(top, |r, selected| {
             r.relative().child(super::topbar::render(a, selected, width, window.scale_factor(), cx))

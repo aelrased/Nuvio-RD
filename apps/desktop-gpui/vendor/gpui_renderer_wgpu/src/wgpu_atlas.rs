@@ -168,6 +168,10 @@ impl WgpuAtlas {
         if state.running {
             return;
         }
+        // Nuvio: the end of the app waits for the thread.
+        let Some(reclaiming) = crate::settle::Reclaiming::begin() else {
+            return;
+        };
         state.running = true;
         drop(state);
 
@@ -176,6 +180,9 @@ impl WgpuAtlas {
             .spawn({
                 let reclaim_poll = Arc::clone(&reclaim_poll);
                 move || {
+                    // Nuvio: what is declared last is dropped first.
+                    let reclaiming = reclaiming;
+                    let device = device;
                     loop {
                         let mut target_done = {
                             let mut state = reclaim_poll.lock();
@@ -194,7 +201,9 @@ impl WgpuAtlas {
                             if target_done.load(Ordering::Acquire) {
                                 break;
                             }
-                            std::thread::sleep(Duration::from_millis(delay_ms));
+                            if !reclaiming.rest(Duration::from_millis(delay_ms)) {
+                                return;
+                            }
                             {
                                 let mut state = reclaim_poll.lock();
                                 if state.stopped {

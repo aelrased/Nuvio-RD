@@ -163,7 +163,12 @@ impl ExpiringLink {
                 std::thread::spawn(move || serve(stream, &body, &is_dead, &is_silent, &denied, alive_bytes));
             }
         });
-        Self { url, dead, silent, rejected }
+        Self {
+            url,
+            dead,
+            silent,
+            rejected,
+        }
     }
 
     fn session(&self, api: &'static mpv_ffi::MpvApi, initial_position_ms: i64) -> MpvSession {
@@ -197,7 +202,10 @@ fn serve(
         }
     }
     if is_dead.load(Ordering::SeqCst) || start >= alive_bytes.min(body.len()) {
-        if stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").is_ok() {
+        if stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .is_ok()
+        {
             denied.store(true, Ordering::SeqCst);
         }
         return;
@@ -256,7 +264,9 @@ fn after_rejection(session: &MpvSession, link: &ExpiringLink, target: i64) -> Pl
     poll(session, |s| {
         link.rejected.load(Ordering::SeqCst)
             && (s.ended
-                || (s.loading && (s.position_ms - target).abs() < 1_000 && start.elapsed() >= Duration::from_secs(5)))
+                || (s.loading
+                    && (s.position_ms - target).abs() < 1_000
+                    && start.elapsed() >= Duration::from_secs(5)))
     })
 }
 
@@ -273,16 +283,22 @@ fn seeks_onto_an_expired_link_reach_nothing() {
     let playing = poll(&session, |snapshot| snapshot.position_ms > 500);
     assert!(playing.has_played && !playing.ended);
 
+    // Once a range is rejected, mpv can cache EOF for the rest of the session.
+    // Further seeks must preserve progress even if no new request is sent.
+    assert!(!link.rejected.load(Ordering::SeqCst));
     link.dead.store(true, Ordering::SeqCst);
     for target in [300_000, 510_000, 570_000] {
-        link.rejected.store(false, Ordering::SeqCst);
         session.seek_to_ms(target);
         // mpv takes the seek; an end from before it says nothing.
         std::thread::sleep(Duration::from_millis(200));
         let state = after_rejection(&session, &link, target);
         assert_eq!(state.duration_ms, LINK_MS);
         if state.ended {
-            assert!(session.position_ms() > LINK_MS - 1_000, "mpv reports EOF at {}", session.position_ms());
+            assert!(
+                session.position_ms() > LINK_MS - 1_000,
+                "mpv reports EOF at {}",
+                session.position_ms()
+            );
         } else {
             assert!(state.unlanded_seek_from_ms.is_some(), "{target}: {state:?}");
         }
@@ -290,7 +306,6 @@ fn seeks_onto_an_expired_link_reach_nothing() {
         assert!(state.has_played);
     }
     // The last seconds can end before a position is read there.
-    link.rejected.store(false, Ordering::SeqCst);
     session.seek_to_ms(LINK_MS - 2_000);
     std::thread::sleep(Duration::from_millis(200));
     let state = after_rejection(&session, &link, LINK_MS - 2_000);
@@ -355,7 +370,11 @@ fn a_resume_on_an_expired_link_never_played() {
     let state = after_rejection(&session, &link, 540_000);
     assert!(!state.has_played, "{state:?}");
     if state.ended {
-        assert!(session.position_ms() > LINK_MS - 1_000, "mpv reports EOF at {}", session.position_ms());
+        assert!(
+            session.position_ms() > LINK_MS - 1_000,
+            "mpv reports EOF at {}",
+            session.position_ms()
+        );
     }
     assert_eq!(state.position_ms, 540_000);
     assert!(session.terminate(Duration::from_secs(3)));

@@ -44,11 +44,12 @@ class NativeBuild(unittest.TestCase):
         for platform, system, arch, triple in [
             ("linux", "Linux", "X64", "x86_64-unknown-linux-gnu"),
             ("darwin", "macOS", "ARM64", "aarch64-apple-darwin"),
+            ("darwin", "macOS", "X64", "x86_64-apple-darwin"),
             ("win32", "Windows", "X64", "x86_64-pc-windows-msvc"),
         ]:
             for profile in ("dist", "release"):
-                with self.subTest(system=system, profile=profile):
-                    root = self.root / f"{system}-{profile}"
+                with self.subTest(system=system, arch=arch, profile=profile):
+                    root = self.root / f"{system}-{arch}-{profile}"
                     root.mkdir()
                     target = root / "target"
                     env = dict(self.env, RUNNER_OS=system, RUNNER_ARCH=arch, TARGET=triple,

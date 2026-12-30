@@ -62,9 +62,16 @@ fn real_desktop_player_resize_modes() {
             v.open(clip.to_str().unwrap(), cx);
         });
     };
+    // libmpv may draw black before the first picture of the video, which is green in the middle.
+    let decoded = |v: &Player| {
+        let frame = v.output.frame.as_ref()?;
+        let pixels = frame.as_bytes(0)?.as_chunks::<4>().0;
+        let [_, green, ..] = pixels[pixels.len() / 2 + frame.size(0).width.0 as usize / 2];
+        Some(green > 200)
+    };
     let frame = |app: &mut HeadlessAppContext, mode: ResizeMode| {
         wait(app, win, "requested resize on real decoded frame", |v| {
-            v.resize_mode == mode && v.commands.is_some() && v.output.frame.is_some()
+            v.resize_mode == mode && v.commands.is_some() && decoded(v) == Some(true)
         });
         app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
