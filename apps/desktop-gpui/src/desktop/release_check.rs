@@ -161,7 +161,7 @@ async fn read_release_status(
                 ("Accept".into(), "application/vnd.github+json".into()),
                 (
                     "User-Agent".into(),
-                    concat!("Nuvio RD/", env!("CARGO_PKG_VERSION")).into(),
+                    concat!("nuvio-rd/", env!("CARGO_PKG_VERSION")).into(),
                 ),
                 ("X-GitHub-Api-Version".into(), "2022-11-28".into()),
             ],
