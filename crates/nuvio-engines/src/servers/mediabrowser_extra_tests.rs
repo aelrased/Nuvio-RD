@@ -435,6 +435,36 @@ fn leaves_embedded_subtitles_to_the_player() {
 }
 
 #[tokio::test]
+async fn emby_prepare_playback_lists_external_sidecar_without_delivery_url() {
+    let (base, server) = serve_http(vec![(
+        200,
+        r#"{"PlaySessionId": "ps1", "MediaSources": [{"Id": "ms1", "SupportsDirectPlay": true,
+           "MediaStreams": [{"Type": "Subtitle", "Index": 3, "Codec": "srt", "Language": "spa",
+                             "DisplayTitle": "Spanish (SRT)", "IsExternal": true,
+                             "IsTextSubtitleStream": true, "SupportsExternalStream": true,
+                             "Path": "/media/Cunk on Cinema S01E02.es.srt"}]}]}"#
+            .into(),
+    )]);
+    let emby = provider::<true>();
+    let session = session("emby", &base);
+    let playback = ServerProvider::prepare_playback(
+        &emby,
+        &session,
+        playback_request("item1", Some("ms1"), direct_capabilities()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(playback.subtitles.len(), 1);
+    assert_eq!(
+        playback.subtitles[0].url,
+        format!("{base}/emby/Videos/item1/ms1/Subtitles/3/Stream.srt?api_key=secret")
+    );
+    assert_eq!(playback.subtitles[0].language, "spa");
+    assert_eq!(playback.subtitles[0].name.as_deref(), Some("Spanish (SRT)"));
+    server.join().unwrap();
+}
+
+#[tokio::test]
 async fn emby_cannot_lookup_without_supported_ids() {
     let (base, server) = serve_http(vec![]);
     let emby = provider::<true>();

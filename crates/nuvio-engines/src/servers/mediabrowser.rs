@@ -273,9 +273,13 @@ pub struct MediaStream {
     #[serde(default)]
     pub is_external: bool,
     #[serde(default)]
+    pub is_text_subtitle_stream: Option<bool>,
+    #[serde(default)]
     pub delivery_method: Option<String>,
     #[serde(default)]
     pub delivery_url: Option<String>,
+    #[serde(default)]
+    pub is_external_url: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1090,12 +1094,63 @@ impl<const EMBY: bool> MediaBrowserProvider<EMBY> {
     }
 
     fn resolve(&self, session: &ServerSession, server_url: &str) -> String {
+        if server_url.starts_with("http://") || server_url.starts_with("https://") {
+            return server_url.to_owned();
+        }
         let api_path = self.api_path();
         if !api_path.is_empty() && server_url.to_ascii_lowercase().starts_with(api_path) {
             format!("{}{}", session.connection.address, server_url)
         } else {
             format!("{}{}", self.api_root(session), server_url)
         }
+    }
+
+    /// A text subtitle file that the server offers outside the container. Some Emby responses
+    /// leave out `DeliveryUrl`, so build the documented subtitle endpoint from the stream index.
+    fn external_subtitle(
+        &self,
+        session: &ServerSession,
+        item_id: &str,
+        source: &MediaSource,
+        stream: &MediaStream,
+    ) -> Option<StreamSubtitle> {
+        let url = match stream
+            .delivery_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        {
+            Some(delivery_url) => {
+                let resolved = self.resolve(session, delivery_url);
+                if stream.is_external_url == Some(true) {
+                    resolved
+                } else {
+                    with_api_key(&resolved, &session.token)
+                }
+            }
+            None => {
+                let index = stream.index?;
+                let path = format!(
+                    "/Videos/{}/{}/Subtitles/{}/Stream.{}",
+                    path_segment(item_id),
+                    path_segment(&source.id),
+                    index,
+                    stream.subtitle_format()
+                );
+                let resolved = build_url(&self.api_root(session), &path, &[]).ok()?;
+                with_api_key(&resolved, &session.token)
+            }
+        };
+        Some(StreamSubtitle {
+            url,
+            language: stream
+                .language
+                .clone()
+                .filter(|language| !language.trim().is_empty())
+                .unwrap_or_else(|| "und".into()),
+            name: stream.display_title.clone(),
+            headers: None,
+        })
     }
 
     fn views_endpoint(&self, user_id: &str) -> Endpoint {
@@ -1513,25 +1568,8 @@ impl<const EMBY: bool> MediaBrowserProvider<EMBY> {
         let subtitles = source
             .media_streams
             .iter()
-            .filter(|stream| {
-                stream
-                    .kind
-                    .as_deref()
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("Subtitle"))
-                    && stream
-                        .delivery_method
-                        .as_deref()
-                        .is_some_and(|method| method.eq_ignore_ascii_case("External"))
-            })
-            .filter_map(|stream| {
-                let delivery_url = stream.delivery_url.as_deref()?;
-                Some(StreamSubtitle {
-                    url: with_api_key(&self.resolve(session, delivery_url), &session.token),
-                    language: stream.language.clone().unwrap_or_else(|| "und".into()),
-                    name: stream.display_title.clone(),
-                    headers: None,
-                })
-            })
+            .filter(|stream| stream.is_external_text_subtitle())
+            .filter_map(|stream| self.external_subtitle(session, item_id, source, stream))
             .collect();
         let audio_tracks = audio_tracks(source, &url, request.audio_stream_index);
         let burn_in_subtitles = burn_in_subtitles(source, &url);
@@ -1599,6 +1637,34 @@ fn burn_in_subtitles(source: &MediaSource, url: &str) -> Vec<ServerTrack> {
 }
 
 impl MediaStream {
+    fn is_external_text_subtitle(&self) -> bool {
+        let subtitle = self
+            .kind
+            .as_deref()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("Subtitle"));
+        let method = self.delivery_method.as_deref();
+        let external =
+            self.is_external || method.is_some_and(|method| method.eq_ignore_ascii_case("External"));
+        let deliverable = !method.is_some_and(|method| {
+            method.eq_ignore_ascii_case("Encode") || method.eq_ignore_ascii_case("Hls")
+        });
+        let text = self.is_text_subtitle_stream == Some(true)
+            || match self.codec.as_deref().map(str::trim) {
+                None | Some("") => true,
+                Some(codec) => TEXT_SUBTITLES.contains(&codec.to_ascii_lowercase().as_str()),
+            };
+        subtitle && external && deliverable && text
+    }
+
+    fn subtitle_format(&self) -> String {
+        let codec = self.codec.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+        match codec.as_str() {
+            "subrip" | "" => "srt".into(),
+            "webvtt" => "vtt".into(),
+            other => other.into(),
+        }
+    }
+
     fn track(&self, selected: Option<i32>) -> Option<ServerTrack> {
         let index = self.index?;
         Some(ServerTrack {
@@ -2798,6 +2864,65 @@ mod tests {
         assert_eq!(
             super::super::messages::readable_transcode_reason(&playback.transcode_reasons[0]),
             "Audio codec not supported"
+        );
+    }
+
+    #[test]
+    fn emby_external_sidecar_subtitles_fall_back_to_the_subtitle_endpoint() {
+        let emby = provider::<true>();
+        let session = session("emby", "https://media.example.com");
+        let request = ServerPlaybackRequest {
+            target: ServerPlaybackTarget {
+                item: super::super::models::ServerItemRef {
+                    connection_id: "cabc".into(),
+                    item_id: "item1".into(),
+                },
+                media_source_id: Some("ms1".into()),
+            },
+            capabilities: ServerPlayerCapabilities {
+                direct_play_all: true,
+                allow_direct_play: true,
+            },
+            audio_stream_index: None,
+            subtitle_stream_index: None,
+        };
+        let info: PlaybackInfoResult = serde_json::from_str(
+            r#"{"PlaySessionId":"ps1","MediaSources":[{"Id":"ms1","SupportsDirectPlay":true,
+               "MediaStreams":[
+                 {"Type":"Subtitle","Index":3,"Codec":"srt","Language":"spa","DisplayTitle":"Spanish (SRT)","IsExternal":true,
+                  "IsTextSubtitleStream":true,"SupportsExternalStream":true,"Path":"/media/Cunk on Cinema S01E02.es.srt"},
+                 {"Type":"Subtitle","Index":4,"Codec":"subrip","Language":"spa","DisplayTitle":"Spanish (SRT) 2",
+                  "IsExternal":true,"DeliveryMethod":"Embed"},
+                 {"Type":"Subtitle","Index":5,"Codec":"pgssub","Language":"spa","DisplayTitle":"Spanish (PGS)","IsExternal":true},
+                 {"Type":"Subtitle","Index":6,"Codec":"subrip","Language":"eng","DisplayTitle":"English (SRT)","DeliveryMethod":"Embed"}
+               ]}]}"#,
+        )
+        .unwrap();
+        let playback = emby.playback_session(&session, &request, info, "d1").unwrap();
+        assert_eq!(playback.play_method, ServerPlayMethod::DirectPlay);
+        assert_eq!(playback.subtitles.len(), 2);
+        assert_eq!(
+            playback.subtitles[0].url,
+            "https://media.example.com/emby/Videos/item1/ms1/Subtitles/3/Stream.srt?api_key=secret"
+        );
+        assert_eq!(playback.subtitles[0].language, "spa");
+        assert_eq!(playback.subtitles[0].name.as_deref(), Some("Spanish (SRT)"));
+        assert_eq!(
+            playback.subtitles[1].url,
+            "https://media.example.com/emby/Videos/item1/ms1/Subtitles/4/Stream.srt?api_key=secret"
+        );
+
+        // The server's own DeliveryUrl is still preferred when it is present.
+        let info: PlaybackInfoResult = serde_json::from_str(
+            r#"{"PlaySessionId":"ps1","MediaSources":[{"Id":"ms1","SupportsDirectPlay":true,
+               "MediaStreams":[{"Type":"Subtitle","Index":3,"Codec":"srt","Language":"spa","DisplayTitle":"Spanish (SRT)",
+                 "IsExternal":true,"DeliveryMethod":"External","DeliveryUrl":"/Videos/item1/ms1/Subtitles/3/Stream.srt"}]}]}"#,
+        )
+        .unwrap();
+        let playback = emby.playback_session(&session, &request, info, "d1").unwrap();
+        assert_eq!(
+            playback.subtitles[0].url,
+            "https://media.example.com/emby/Videos/item1/ms1/Subtitles/3/Stream.srt?api_key=secret"
         );
     }
 
