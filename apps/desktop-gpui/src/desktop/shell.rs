@@ -380,8 +380,8 @@ mod tests {
         assert_eq!(tabs_shift(900., None), 0.);
         // Three rows end above the centred tabs.
         assert_eq!(tabs_shift(900., Some(140.)), 0.);
-        assert_eq!(tabs_shift(700., Some(236.)), 90.);
-        assert_eq!(tabs_shift(400., Some(236.)), 88.);
+        assert_eq!(tabs_shift(700., Some(236.)), 118.);
+        assert_eq!(tabs_shift(400., Some(236.)), 60.);
         assert_eq!(tabs_shift(200., Some(236.)), 0.);
     }
 }
