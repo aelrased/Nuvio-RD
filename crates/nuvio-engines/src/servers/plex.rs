@@ -1787,7 +1787,7 @@ impl ServerProvider for PlexProvider {
     ) -> BoxFuture<'a, Result<ServerPlaybackSession, ServerError>> {
         Box::pin(async move {
             let rating_key = request.target.item.item_id.clone();
-            let item = self.item(session, &rating_key, false).await?;
+            let item = self.item(session, &rating_key, true).await?;
             // Candidates expose only the first file of each edition. A
             // stale selected edition must not silently open another file.
             let media_index = match request.target.media_source_id.as_deref() {

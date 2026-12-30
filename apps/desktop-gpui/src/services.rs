@@ -276,18 +276,8 @@ impl Host {
         let mut data = Data::new(db, index, addon)?;
         data.plugin_profile = plugin_profile;
         data.disk = Some(disk::Disk::new(&dir, index, &identity));
-        let database = Arc::downgrade(&data.db);
-        let guard = nuvio_net::target_guard::LocalTargetGuard::with_source(Arc::new(move || {
-            let Some(db) = database.upgrade() else {
-                return Vec::new();
-            };
-            let addons = db.load_addons(addon).unwrap_or_default();
-            let addons = addons.into_iter().filter(|a| a.enabled);
-            addons
-                .map(|a| a.manifest_url)
-                .chain(media_servers::home::addresses(&db, index))
-                .collect()
-        }));
+        let guard = image_guard(&data.db, index, addon);
+        let resolver = image_resolver(&data.db, index);
         data.images = Some(
             nuvio_net::ImageCache::open(
                 HttpClient::new(NetConfig::default()).map_err(err)?,
@@ -295,10 +285,38 @@ impl Host {
                 data.performance.disk_bytes(),
             )
             .and_then(|cache| cache.with_local_target_guard(guard))
+            .map(|cache| cache.with_request_resolver(resolver))
             .map_err(err)?,
         );
         Ok(data)
     }
+}
+
+pub(crate) fn image_guard(
+    db: &Arc<Database>,
+    profile: i32,
+    addon: i32,
+) -> Arc<nuvio_net::target_guard::LocalTargetGuard> {
+    let database = Arc::downgrade(db);
+    nuvio_net::target_guard::LocalTargetGuard::with_source(Arc::new(move || {
+        let Some(db) = database.upgrade() else {
+            return Vec::new();
+        };
+        let addons = db.load_addons(addon).unwrap_or_default();
+        let addons = addons.into_iter().filter(|a| a.enabled);
+        addons
+            .map(|a| a.manifest_url)
+            .chain(media_servers::home::addresses(&db, profile))
+            .collect()
+    }))
+}
+
+pub(crate) fn image_resolver(db: &Arc<Database>, profile: i32) -> nuvio_net::ImageRequestResolver {
+    let database = Arc::downgrade(db);
+    Arc::new(move |url| {
+        let db = database.upgrade()?;
+        media_servers::home::plex_artwork_request(&db, profile, url)
+    })
 }
 /// Where the pictures of an account are. Its profiles see mostly the same ones and share them, as in the
 /// release. Earlier versions had a folder for each: that of this profile stays, and the others go.

@@ -14,7 +14,8 @@ pub mod media_download;
 pub mod target_guard;
 
 pub use image_cache::{
-    CachedImage, DEFAULT_IMAGE_CACHE_BYTES, ImageCache, decode_argb_pixels, dominant_color_of,
+    CachedImage, DEFAULT_IMAGE_CACHE_BYTES, ImageCache, ImageFetchRequest, ImageRequestResolver,
+    decode_argb_pixels, dominant_color_of,
 };
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -705,6 +706,19 @@ impl HttpClient {
         self.get_limited(url, headers, MAX_BINARY_BYTES).await
     }
 
+    /// `GET` returning raw bytes without following redirects (authenticated origin-bound images).
+    pub async fn get_binary_no_redirect(
+        &self,
+        url: &str,
+        extra_headers: &[(String, String)],
+    ) -> Result<BinaryResponse, NetError> {
+        let mut headers = HeaderMap::new();
+        append_headers(&mut headers, extra_headers);
+        self.get_limited_timed_with(&self.download, url, headers, MAX_BINARY_BYTES, true)
+            .await
+            .map(|(response, _)| response)
+    }
+
     async fn get_limited(
         &self,
         url: &str,
@@ -739,18 +753,28 @@ impl HttpClient {
         headers: HeaderMap,
         limit: usize,
     ) -> Result<(BinaryResponse, RequestTiming), NetError> {
+        self.get_limited_timed_with(&self.inner, url, headers, limit, false)
+            .await
+    }
+
+    async fn get_limited_timed_with(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        headers: HeaderMap,
+        limit: usize,
+        apply_request_timeout: bool,
+    ) -> Result<(BinaryResponse, RequestTiming), NetError> {
         let started = std::time::Instant::now();
         let parsed = reqwest::Url::parse(url).map_err(|_| NetError::InvalidUrl(url.to_string()))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(NetError::InvalidUrl(url.to_string()));
         }
-        let mut response = self
-            .inner
-            .get(parsed)
-            .headers(headers)
-            .send()
-            .await
-            .map_err(|e| NetError::from_reqwest(e, url))?;
+        let mut builder = client.get(parsed).headers(headers);
+        if apply_request_timeout {
+            builder = builder.timeout(self.config.timeout);
+        }
+        let mut response = builder.send().await.map_err(|e| NetError::from_reqwest(e, url))?;
         let headers_after = started.elapsed();
         let version = response.version();
         let remote_ipv6 = response.remote_addr().map(|addr| addr.is_ipv6());

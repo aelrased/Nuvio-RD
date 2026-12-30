@@ -40,8 +40,28 @@ pub struct ImageRequestSpec {
     pub max_long_edge: Option<u32>,
 }
 
+/// Ephemeral fetch override resolved at network time for URLs whose stored form intentionally
+/// omits credentials or current server host (such as `#nuvio-plex=<connection_id>` links).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ImageFetchRequest {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for ImageFetchRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageFetchRequest")
+            .field("url", &crate::redact_url(&self.url))
+            .field("headers", &self.headers.len())
+            .finish()
+    }
+}
+
+/// Optional resolver mapping a public cacheable URL to an ephemeral authenticated fetch target.
+pub type ImageRequestResolver = Arc<dyn Fn(&str) -> Option<ImageFetchRequest> + Send + Sync>;
+
 /// An on-disk LRU cache of downloaded images.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ImageCache {
     client: HttpClient,
     dir: PathBuf,
@@ -49,6 +69,18 @@ pub struct ImageCache {
     activity: Arc<ImageActivity>,
     /// Refuses loopback/LAN images unless the host is a configured addon or media server (SEC-04).
     guard: Option<Arc<LocalTargetGuard>>,
+    /// Resolves ephemeral authenticated URLs/headers without polluting cache keys or logs.
+    resolver: Option<ImageRequestResolver>,
+}
+
+impl std::fmt::Debug for ImageCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageCache")
+            .field("dir", &self.dir)
+            .field("has_guard", &self.guard.is_some())
+            .field("has_resolver", &self.resolver.is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -133,6 +165,7 @@ impl ImageCache {
             max_bytes: Arc::new(AtomicU64::new(max_bytes)),
             activity: Arc::new(ImageActivity::default()),
             guard: None,
+            resolver: None,
         })
     }
 
@@ -147,6 +180,12 @@ impl ImageCache {
         self.client = HttpClient::guarded(self.client.config().clone(), &guard)?;
         self.guard = Some(guard);
         Ok(self)
+    }
+
+    /// Attaches an ephemeral request resolver for URLs requiring per-connection signing or headers.
+    pub fn with_request_resolver(mut self, resolver: ImageRequestResolver) -> Self {
+        self.resolver = Some(resolver);
+        self
     }
 
     fn remove_poisoned_entries(&self) {
@@ -196,9 +235,15 @@ impl ImageCache {
         if !lower.starts_with("http://") && !lower.starts_with("https://") {
             return Err(NetError::InvalidUrl(url.to_string()));
         }
+        let resolved = self.resolver.as_ref().and_then(|resolve| resolve(url));
+        let target_url = resolved.as_ref().map_or(url, |req| req.url.as_str());
+        let target_lower = target_url.trim().to_ascii_lowercase();
+        if !target_lower.starts_with("http://") && !target_lower.starts_with("https://") {
+            return Err(NetError::InvalidUrl(url.to_string()));
+        }
         if let Some(guard) = &self.guard {
             let parsed =
-                reqwest::Url::parse(url.trim()).map_err(|_| NetError::InvalidUrl(url.to_string()))?;
+                reqwest::Url::parse(target_url.trim()).map_err(|_| NetError::InvalidUrl(url.to_string()))?;
             guard
                 .check_url(&parsed)
                 .map_err(|blocked| NetError::Request(blocked.to_string()))?;
@@ -213,7 +258,14 @@ impl ImageCache {
         if let Some(image) = self.on_disk(&key) {
             return Ok(image);
         }
-        let BinaryResponse { bytes, content_type } = self.client.get_binary(url, &[]).await?;
+        let BinaryResponse { bytes, content_type } = if let Some(resolved) = resolved {
+            self.client
+                .get_binary_no_redirect(&resolved.url, &resolved.headers)
+                .await
+                .map_err(|err| sanitize_net_error(err, url))?
+        } else {
+            self.client.get_binary(url, &[]).await?
+        };
         if bytes.is_empty() {
             return Err(NetError::Request(format!("empty image response: {url}")));
         }
@@ -539,6 +591,19 @@ pub fn dominant_color_of(bytes: &[u8]) -> Option<u32> {
 }
 
 /// FNV-1a over the URL: stable across runs and releases, unlike `DefaultHasher`.
+fn sanitize_net_error(error: NetError, public_url: &str) -> NetError {
+    match error {
+        NetError::InvalidUrl(_) => NetError::InvalidUrl(public_url.to_string()),
+        NetError::Status { status, .. } => NetError::Status {
+            status,
+            url: public_url.to_string(),
+        },
+        NetError::Timeout(_) => NetError::Timeout(public_url.to_string()),
+        NetError::TooLarge(_) => NetError::TooLarge(public_url.to_string()),
+        NetError::Request(message) => NetError::Request(crate::redact_text(&message)),
+    }
+}
+
 fn cache_key(url: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in url.as_bytes() {
@@ -1000,6 +1065,105 @@ mod tests {
         assert!(second.from_cache);
         assert_eq!(second.bytes, first.bytes);
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn request_resolver_injects_headers_and_caches_under_public_url() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap();
+                let req = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                let authorized = req.lines().any(|line| {
+                    line.to_ascii_lowercase()
+                        .starts_with("x-plex-token: secret-plex-token")
+                });
+                requests.push(req);
+                let (status, body) = if authorized {
+                    ("200 OK", b"plex-poster-bytes".as_slice())
+                } else {
+                    ("401 Unauthorized", b"".as_slice())
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(header.as_bytes()).unwrap();
+                stream.write_all(body).unwrap();
+            }
+            requests
+        });
+
+        let dir = temp_dir("resolver-plex");
+        let public_url = format!("{base}/photo/:/transcode?url=%2Fthumb#nuvio-plex=c1");
+        let stale_url = "http://192.0.2.50:32400/photo/:/transcode?url=%2Fthumb#nuvio-plex=c1";
+
+        let unauthenticated = guarded_cache(&dir, &[&base]);
+        assert!(matches!(
+            unauthenticated.get(&public_url).await,
+            Err(NetError::Status { status: 401, .. })
+        ));
+
+        let current_base = base.clone();
+        let authenticated = guarded_cache(&dir, &[&base]).with_request_resolver(Arc::new(move |raw| {
+            raw.ends_with("#nuvio-plex=c1").then(|| ImageFetchRequest {
+                url: format!("{current_base}/photo/:/transcode?url=%2Fthumb&X-Plex-Token=secret-plex-token"),
+                headers: vec![("X-Plex-Token".into(), "secret-plex-token".into())],
+            })
+        }));
+
+        let fetched = authenticated.get(stale_url).await.unwrap();
+        assert!(!fetched.from_cache);
+        assert_eq!(fetched.bytes, b"plex-poster-bytes");
+
+        // Second read uses the public-URL disk cache without touching the server.
+        let cached = authenticated.get(stale_url).await.unwrap();
+        assert!(cached.from_cache);
+        assert_eq!(cached.bytes, b"plex-poster-bytes");
+        assert!(authenticated.has(stale_url));
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(!name.contains("secret-plex-token"));
+        }
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0].contains("secret-plex-token"));
+        assert!(requests[1].contains("secret-plex-token"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resolved_requests_never_follow_redirects_and_honor_local_guard() {
+        let (base, server) = serve_redirect("https://evil.example/steal");
+        let dir = temp_dir("resolver-redirect");
+        let target = base.clone();
+        let cache = guarded_cache(&dir, &[&base]).with_request_resolver(Arc::new(move |_| {
+            Some(ImageFetchRequest {
+                url: format!("{target}/photo/:/transcode?X-Plex-Token=secret-token"),
+                headers: vec![("X-Plex-Token".into(), "secret-token".into())],
+            })
+        }));
+        let public = format!("{base}/photo/:/transcode#nuvio-plex=c1");
+        let err = cache.get(&public).await.unwrap_err();
+        assert!(!format!("{err:?}").contains("secret-token"));
+        assert!(matches!(err, NetError::Status { status: 302, .. }));
+        server.join().unwrap();
+
+        let blocked_cache =
+            guarded_cache(&dir, &["https://addon.example"]).with_request_resolver(Arc::new(move |_| {
+                Some(ImageFetchRequest {
+                    url: "http://127.0.0.1:32400/photo/:/transcode?X-Plex-Token=secret-token".into(),
+                    headers: vec![],
+                })
+            }));
+        let err = blocked_cache.get(&public).await.unwrap_err();
+        assert!(!format!("{err:?}").contains("secret-token"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

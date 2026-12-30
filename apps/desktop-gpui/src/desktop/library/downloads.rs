@@ -405,7 +405,7 @@ impl Player {
             usenet: None,
             usenet_started: false,
             elsewhere: None,
-            _server: None,
+            server: None,
         });
     }
 }

@@ -22,6 +22,8 @@ pub(crate) struct Trouble {
     looking: Option<u64>,
     /// The video whose link was asked for again. That is done once, until something plays.
     asked_again: Option<String>,
+    /// The media server candidate row that has already fallen back from direct play to transcoding.
+    pub(super) asked_transcode: Option<String>,
     /// Said in the place of the player's own words.
     said: Option<String>,
     /// The source did not start within these seconds, and there is no other. A picture that comes
@@ -54,7 +56,45 @@ impl Player {
         if self.output.error.is_none() || self.output.broken.is_none() {
             return false;
         }
-        a.trouble.looking.is_some() || self.ask_next_release(cx) || self.ask_for_another_link(cx)
+        a.trouble.looking.is_some()
+            || self.ask_server_transcode(cx)
+            || self.ask_next_release(cx)
+            || self.ask_for_another_link(cx)
+    }
+
+    fn ask_server_transcode(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((meta, video, _)) = self.playback_route() else {
+            return false;
+        };
+        let (meta, video) = (meta.clone(), video.to_owned());
+        let at = self.broke_at();
+        let a = self.app();
+        let (Some(data), Some(row), Some(server)) = (
+            a.data.clone(),
+            a.stream_page.playing.clone(),
+            a.active.as_ref().and_then(|active| active.server.as_ref()),
+        ) else {
+            return false;
+        };
+        if !services::media_servers::Access::recognizes(&row)
+            || !server.can_fallback_to_transcode()
+            || row.stream_type.as_deref() == a.trouble.asked_transcode.as_deref()
+            || !data.request_server_transcode(&row)
+        {
+            return false;
+        }
+        a.trouble.asked_transcode = row.stream_type.clone();
+        if self.put_first(&row) {
+            self.attempt_auto_stream(None, cx);
+        } else {
+            let active = self.app().active.take();
+            self.end_playback(cx);
+            if let Some(active) = active {
+                self.app().let_go(active);
+            }
+            self.play_row_at(meta, video, row, at, cx);
+        }
+        true
     }
 
     /// The first picture was there, so it goes on from where it was.

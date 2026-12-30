@@ -516,7 +516,7 @@ struct ActivePlayback {
     usenet_started: bool,
     /// What another player would go on with.
     elsewhere: Option<services::external_player::ExternalPlaybackRequest>,
-    _server: Option<nuvio_engines::servers::relay::Lease>,
+    server: Option<services::media_servers::ServerWatcher>,
     writer: tokio::task::JoinHandle<()>,
     sink: tokio::sync::watch::Sender<Option<services::tracking::Look>>,
     tracking: Option<services::tracking::Watching>,

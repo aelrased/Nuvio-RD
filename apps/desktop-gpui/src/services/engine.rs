@@ -108,7 +108,7 @@ pub struct Prepared {
     pub headers: Vec<String>,
     pub torrent: Option<PlaybackLease>,
     pub usenet: Option<super::usenet::Lease>,
-    pub server: Option<nuvio_engines::servers::relay::Lease>,
+    pub server: Option<super::media_servers::ServerPlayback>,
     /// What Reuse Last Link keeps of it.
     pub link: Option<nuvio_core::stream_auto_play::cache::CachedStreamLink>,
 }
@@ -196,14 +196,14 @@ impl Data {
             });
         }
         if super::media_servers::Access::recognizes(row) {
-            let lease = self.prepare_media_server(row, media, video).await?;
+            let server = self.prepare_media_server(row, media, video).await?;
             return Ok(Prepared {
-                url: lease.url().to_owned(),
+                url: server.url().to_owned(),
                 file: None,
                 headers: vec![],
                 torrent: None,
                 usenet: None,
-                server: Some(lease),
+                server: Some(server),
                 link: None,
             });
         }

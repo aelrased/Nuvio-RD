@@ -695,6 +695,37 @@ async fn a_refused_file_means_plex_blocks_playing_away_from_home() {
 }
 
 #[tokio::test]
+async fn prepare_playback_fetches_fresh_parts_even_when_provider_is_reused() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let updated = std::sync::Arc::new(AtomicBool::new(false));
+    let updated_flag = updated.clone();
+    let server = TestHttp::start(move |request| {
+        if request.path.starts_with("/library/parts/") {
+            (206, "x".into())
+        } else if updated_flag.load(Ordering::Acquire) {
+            (
+                200,
+                movie_item()
+                    .replace("\"id\":5", "\"id\":6")
+                    .replace("/library/parts/5/123/file.mkv", "/library/parts/6/123/file.mkv"),
+            )
+        } else {
+            (200, movie_item().into())
+        }
+    });
+    let plex = provider(&http_client());
+    let session = session(&server.base);
+    ServerProvider::details(&plex, &session, "10").await.unwrap();
+    updated.store(true, Ordering::Release);
+    let error = ServerProvider::prepare_playback(&plex, &session, direct_request())
+        .await
+        .unwrap_err();
+    assert_eq!(error.failure(), ServerFailure::NotFound);
+    assert!(server.requests_for("/library/parts/5/123/file.mkv").is_empty());
+    assert!(server.requests_for("/library/parts/6/123/file.mkv").is_empty());
+}
+
+#[tokio::test]
 async fn fallback_asks_plex_to_convert_and_stops_the_conversion_at_the_end() {
     let server = TestHttp::start(|request| {
         match request.path.as_str() {

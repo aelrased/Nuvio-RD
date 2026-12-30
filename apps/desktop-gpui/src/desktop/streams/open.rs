@@ -36,6 +36,7 @@ impl Player {
         if !refresh {
             a.stream_filter = None;
             a.stream_page = Default::default();
+            a.trouble.asked_transcode = None;
         }
         a.stream_fetch = streams::status::FetchState::Loading;
         self.read_external_players(cx);
@@ -282,6 +283,7 @@ impl Player {
 
     pub(in crate::desktop) fn play_row(&mut self, m: Arc<MetaDetails>, vid: String, row: StreamItem, cx: &mut Context<Self>) {
         self.reset_binge_run();
+        self.app().trouble.asked_transcode = None;
         self.play_row_at(m, vid, row, None, cx)
     }
 
@@ -408,7 +410,7 @@ impl Player {
                         }
                     }
                     let prefs = d.native_playback_settings()?;
-                    let prepared = d
+                    let mut prepared = d
                         .prepare_playback(
                             &row,
                             &s.parent_meta_id,
@@ -436,6 +438,16 @@ impl Player {
                         let percent = f64::from(resume.progress_fraction.unwrap_or_default()) * 100.;
                         d.tracking().prepare_playback(&s, percent).await;
                     }
+                    let is_server = prepared.server.is_some();
+                    let server = outside
+                        .is_none()
+                        .then(|| {
+                            prepared
+                                .server
+                                .take()
+                                .map(|server| d.watch_server_playback(server))
+                        })
+                        .flatten();
                     let tracking = outside.is_none().then(|| d.watch_playback(&s));
                     let presence_allowed = discord::allowed(&d).unwrap_or(false);
                     Ok::<_, String>((
@@ -444,7 +456,7 @@ impl Player {
                         resume,
                         prefs,
                         prepared,
-                        (outside, tracking, request),
+                        (outside, tracking, request, server, is_server),
                         presence_allowed,
                     ))
                 }
@@ -453,22 +465,29 @@ impl Player {
             },
             cx,
             move |v, setup, cx| {
-                let (d, s, resume, prefs, prepared, (outside, tracking, elsewhere), presence_allowed) =
-                    match setup {
-                        Ok(value) => value,
-                        Err(error) if automatic => {
-                            v.attempt_auto_stream(Some(error), cx);
-                            return;
-                        }
-                        Err(error) => {
-                            v.app().notice = Some(crate::locale_format::message(cx, &error));
-                            return;
-                        }
-                    };
+                let (
+                    d,
+                    s,
+                    resume,
+                    prefs,
+                    prepared,
+                    (outside, tracking, elsewhere, server, is_server),
+                    presence_allowed,
+                ) = match setup {
+                    Ok(value) => value,
+                    Err(error) if automatic => {
+                        v.attempt_auto_stream(Some(error), cx);
+                        return;
+                    }
+                    Err(error) => {
+                        v.app().notice = Some(crate::locale_format::message(cx, &error));
+                        return;
+                    }
+                };
                 let own_link = prepared.file.is_none()
                     && prepared.torrent.is_none()
                     && prepared.usenet.is_none()
-                    && prepared.server.is_none();
+                    && !is_server;
                 let opened = own_link.then(|| failed_source::Opened {
                     url: prepared.url.clone(),
                     kept: automatic && v.opens_kept_link(),
@@ -514,7 +533,11 @@ impl Player {
                 if let Some(keys) = keys.filter(|keys| !keys.trim().is_empty()) {
                     config.lavf_options = Some(nuvio_player::mpv_session::clear_key_lavf_options(keys));
                 }
-                let subtitles = d.play_subtitles(&config, Some((&s, &played)));
+                let mut subtitled = played.clone();
+                if let Some(server_watcher) = &server {
+                    subtitled.external_subtitles = server_watcher.subtitles().to_vec();
+                }
+                let subtitles = d.play_subtitles(&config, Some((&s, &subtitled)));
                 let url = played.url.clone().unwrap_or_default();
                 let party = crate::desktop::party::title(&s, Some(&played), &url, &config.header_lines);
                 v.open_config_with_tracks(
@@ -587,7 +610,7 @@ impl Player {
                         usenet: prepared.usenet,
                         usenet_started: false,
                         elsewhere,
-                        _server: prepared.server,
+                        server,
                         writer,
                         sink: tx,
                         tracking,
@@ -615,17 +638,22 @@ impl Player {
             hidden: self.minimised && self.pip.is_none(),
             playback: (*self.output.playback).clone(),
         });
+        let shown = self.output.picture().is_some();
         let p = &self.output.playback;
         if let Some(a) = self.desktop.as_mut() {
-            a.presence.observe(p, self.output.picture().is_some(), closing);
-        }
-        if self.output.picture().is_some()
-            && let Some(active) = self.desktop.as_mut().and_then(|a| a.active.as_mut())
-            && !active.usenet_started
-            && let Some(lease) = &active.usenet
-        {
-            lease.first_frame();
-            active.usenet_started = true;
+            a.presence.observe(p, shown, closing);
+            if let Some(active) = a.active.as_mut() {
+                if shown
+                    && !active.usenet_started
+                    && let Some(lease) = &active.usenet
+                {
+                    lease.first_frame();
+                    active.usenet_started = true;
+                }
+                if let Some(server) = &active.server {
+                    server.observe(p, shown, closing);
+                }
+            }
         }
 
         let unverified_auto =
@@ -663,6 +691,11 @@ impl Desktop {
         drop(active.sink);
         if let Some(tracking) = active.tracking {
             account_sync::before_exit(tracking.finish().map(|_| ()));
+        }
+        if let Some(server) = active.server {
+            let done = server.finish().map(|_| ()).boxed().shared();
+            account_sync::before_exit(done.clone());
+            self.finishing.push(done);
         }
         self.finishing.push(active.writer.map(|_| ()).boxed().shared());
     }
