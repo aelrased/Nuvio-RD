@@ -1,4 +1,5 @@
 //! Release StreamsPanel: a left identity panel, selectable provider tabs and real stream groups.
+use super::dropdown::{Dropdown, chip as dropdown_chip};
 use super::{
     view::{col, muted, row},
     *,
@@ -12,6 +13,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 mod actions;
 mod backdrop;
 mod badges;
+mod filters;
 mod open;
 mod shimmer;
 pub(super) mod status;
@@ -83,7 +85,9 @@ impl BoundRow {
         let Page::Streams { meta, video, rows } = &a.page else {
             return None;
         };
-        let row = self.witness.current(rows, a.loading, a.stream_menu, require_menu)?;
+        let row = self
+            .witness
+            .current(rows, a.loading, a.stream_menu, require_menu)?;
         Some((meta, video, row))
     }
 }
@@ -111,6 +115,8 @@ pub(super) struct PageState {
     pub(super) asked: Option<services::external_player::Which>,
     /// What another player waits for.
     pub(super) step: Option<&'static str>,
+    /// Sorting and filters of the results list.
+    view: filters::StreamView,
 }
 impl PageState {
     pub(super) fn waiting_for_consent(&self) -> bool {
@@ -398,11 +404,14 @@ impl Section {
 #[derive(Default)]
 struct Grouping {
     sections: Vec<Section>,
+    /// What each row's own text says, in the same order as the page's flat rows.
+    metas: Vec<filters::RowMeta>,
 }
 impl Grouping {
     /// `groups` describes `rows` in the same order. Pages opened with ready results have none, and
     /// their rows are grouped by addon name instead.
     fn new(rows: &[Arc<StreamItem>], groups: &[Group]) -> Self {
+        let metas = rows.iter().map(|row| filters::RowMeta::parse(row)).collect();
         if !groups.is_empty() && groups.iter().map(|group| group.streams.len()).sum::<usize>() == rows.len() {
             let mut start = 0;
             let sections = groups.iter().map(|group| {
@@ -412,6 +421,7 @@ impl Grouping {
             });
             return Self {
                 sections: sections.collect(),
+                metas,
             };
         }
         let mut names: Vec<(&str, Vec<usize>)> = Vec::new();
@@ -426,6 +436,7 @@ impl Grouping {
                 .into_iter()
                 .map(|(name, indices)| Section::new(name.into(), name.into(), false, rows, indices))
                 .collect(),
+            metas,
         }
     }
     fn selected(&self, id: Option<&str>) -> Option<usize> {
@@ -441,23 +452,68 @@ impl Grouping {
             .any(|(index, section)| section.loading && selected.is_none_or(|only| only == index))
     }
     fn entries(&self, selected: Option<usize>) -> Vec<Entry> {
+        self.entries_for(selected, &filters::StreamView::default())
+    }
+    fn entries_for(&self, selected: Option<usize>, view: &filters::StreamView) -> Vec<Entry> {
+        if view.sort != filters::Sort::AddonOrder {
+            return self.sorted_entries(selected, view);
+        }
+        let filtered = view.is_filtered();
         let mut entries = Vec::new();
         for (group, section) in self.sections.iter().enumerate() {
             if !section.listed() || selected.is_some_and(|only| only != group) {
                 continue;
             }
-            // The chosen filter already names the provider.
+            let sources: Vec<(usize, Vec<usize>)> = section
+                .sources
+                .iter()
+                .enumerate()
+                .filter_map(|(source, (_, rows))| {
+                    let kept: Vec<usize> = rows
+                        .iter()
+                        .copied()
+                        .filter(|index| view.passes(&self.metas[*index]))
+                        .collect();
+                    (!kept.is_empty()).then_some((source, kept))
+                })
+                .collect();
+            if filtered && sources.is_empty() && !section.loading {
+                continue;
+            }
+            // The chosen provider filter already names the provider.
             if selected.is_none() {
                 entries.push(Entry::Heading(group));
             }
-            for (source, (_, rows)) in section.sources.iter().enumerate() {
+            for (source, rows) in sources {
                 if section.sources.len() > 1 {
                     entries.push(Entry::Source(group, source));
                 }
-                entries.extend(rows.iter().copied().map(Entry::Result));
+                entries.extend(rows.into_iter().map(Entry::Result));
             }
         }
         if self.loading(selected) && entries.iter().any(|entry| matches!(entry, Entry::Result(_))) {
+            entries.push(Entry::Checking);
+        }
+        entries
+    }
+    /// Another sort flattens the filtered results in one order across providers, as on VyseTV.
+    fn sorted_entries(&self, selected: Option<usize>, view: &filters::StreamView) -> Vec<Entry> {
+        let mut indices = Vec::new();
+        for (group, section) in self.sections.iter().enumerate() {
+            if !section.listed() || selected.is_some_and(|only| only != group) {
+                continue;
+            }
+            for (_, rows) in &section.sources {
+                indices.extend(
+                    rows.iter()
+                        .copied()
+                        .filter(|index| view.passes(&self.metas[*index])),
+                );
+            }
+        }
+        view.sort_indices(&mut indices, &self.metas);
+        let mut entries: Vec<Entry> = indices.into_iter().map(Entry::Result).collect();
+        if self.loading(selected) && !entries.is_empty() {
             entries.push(Entry::Checking);
         }
         entries
@@ -475,6 +531,7 @@ enum Entry {
 
 struct Viewport {
     selected: Option<usize>,
+    view: filters::StreamView,
     entries: Vec<Entry>,
     row_order: Vec<usize>,
     row_positions: HashMap<usize, (usize, usize)>,
@@ -484,8 +541,8 @@ struct Viewport {
     measurement: std::cell::Cell<(u32, u32, Option<usize>)>,
 }
 impl Viewport {
-    fn new(grouping: &Grouping, selected: Option<usize>) -> Self {
-        let entries = grouping.entries(selected);
+    fn new(grouping: &Grouping, selected: Option<usize>, view: &filters::StreamView) -> Self {
+        let entries = grouping.entries_for(selected, view);
         let mut row_order = Vec::new();
         let mut row_positions = HashMap::new();
         for (index, entry) in entries.iter().enumerate() {
@@ -498,6 +555,7 @@ impl Viewport {
             .then(|| gpui::ListState::new(entries.len(), gpui::ListAlignment::Top, px(120.)));
         Self {
             selected,
+            view: view.clone(),
             entries,
             row_order,
             row_positions,
@@ -570,6 +628,7 @@ impl Results {
         rows: &[Arc<StreamItem>],
         described: &[Group],
         filter: Option<&str>,
+        view: &filters::StreamView,
     ) -> (Rc<Grouping>, Rc<Viewport>) {
         let mut cache = self.0.borrow_mut();
         let groups = cache
@@ -580,9 +639,9 @@ impl Results {
         let selected = groups.selected(filter);
         let viewport = cache
             .viewport
-            .get_or_insert_with(|| Rc::new(Viewport::new(&groups, selected)));
-        if viewport.selected != selected {
-            *viewport = Rc::new(Viewport::new(&groups, selected));
+            .get_or_insert_with(|| Rc::new(Viewport::new(&groups, selected, view)));
+        if viewport.selected != selected || viewport.view != *view {
+            *viewport = Rc::new(Viewport::new(&groups, selected, view));
         }
         if let Some((row, offset_in_item)) = anchor
             && let Some((list, (index, _))) = viewport.list.as_ref().zip(viewport.row_positions.get(&row))
@@ -774,8 +833,19 @@ pub(super) fn screen(
                 .px(px(16.))
                 .pb(px(12.))
                 .gap(px(2.))
-                .child(div().text_size(px(14.)).font_weight(FontWeight::BOLD).child(caption))
-                .child(div().text_size(px(24.)).font_weight(FontWeight::BOLD).line_clamp(2).child(e.title.clone()))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(caption),
+                )
+                .child(
+                    div()
+                        .text_size(px(24.))
+                        .font_weight(FontWeight::BOLD)
+                        .line_clamp(2)
+                        .child(e.title.clone()),
+                )
                 .child(muted(m.name.clone()).text_size(px(13.)).line_clamp(1))
         } else {
             let movie = header.items_center().justify_center().text_center();
@@ -793,8 +863,12 @@ pub(super) fn screen(
                 )
             } else {
                 movie.child(
-                    div().px(px(20.)).font_weight(FontWeight::EXTRA_BOLD)
-                        .text_size(px(28.)).line_clamp(2).child(m.name.clone()),
+                    div()
+                        .px(px(20.))
+                        .font_weight(FontWeight::EXTRA_BOLD)
+                        .text_size(px(28.))
+                        .line_clamp(2)
+                        .child(m.name.clone()),
                 )
             }
         };
@@ -813,9 +887,10 @@ pub(super) fn screen(
             let edges = [left, 60., width - 12., height - 12.];
             node.child(backdrop::glass(m, a, (width, height), edges))
         });
-    let (groups, viewport) = a
-        .stream_results
-        .viewport(streams, &a.stream_groups, a.stream_filter.as_deref());
+    let view = a.stream_page.view.clone();
+    let (groups, viewport) =
+        a.stream_results
+            .viewport(streams, &a.stream_groups, a.stream_filter.as_deref(), &view);
     let searching = groups.loading(None);
     viewport.measure(width, height, None);
     let mut chips = row()
@@ -902,9 +977,12 @@ pub(super) fn screen(
             let Page::Streams { rows, .. } = &a.page else {
                 return;
             };
-            let (groups, _) = a
-                .stream_results
-                .viewport(rows, &a.stream_groups, a.stream_filter.as_deref());
+            let (groups, _) = a.stream_results.viewport(
+                rows,
+                &a.stream_groups,
+                a.stream_filter.as_deref(),
+                &a.stream_page.view,
+            );
             let listed = groups.sections.iter().filter(|section| section.listed());
             if !status::filter_present(
                 key.as_deref(),
@@ -949,6 +1027,7 @@ pub(super) fn screen(
                 )
         }))
         .child(chips)
+        .child(filters_bar(&groups, &view, a, cx))
         .children(active_scrapers(&groups, a, cx))
         .children(shared_stream(m, vid, a, cx));
     let shared = super::party::shared(a, m, vid, cx).is_some();
@@ -1017,7 +1096,9 @@ pub(super) fn screen(
         .px(px(12.))
         .pt(px(12.))
         .pb(px(BELOW));
-    if viewport.row_order.is_empty() {
+    if viewport.row_order.is_empty() && view.is_filtered() && !groups.loading(viewport.selected) {
+        list = list.child(filtered_empty(a, cx));
+    } else if viewport.row_order.is_empty() {
         let since = &a.home.skeleton_since;
         let since = since
             .replace(None)
@@ -1221,6 +1302,283 @@ fn refresh_icon(spinning: bool) -> gpui::AnyElement {
         |icon, turn| icon.with_transformation(gpui::Transformation::rotate(gpui::percentage(turn))),
     )
     .into_any_element()
+}
+
+/// The chips under the provider tabs: sort, quality, release source, size, language and a way
+/// to clear them, as on VyseTV's Sources page.
+fn filters_bar(
+    groups: &Grouping,
+    view: &filters::StreamView,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> gpui::AnyElement {
+    if groups.metas.is_empty() && !view.is_filtered() {
+        return div().into_any_element();
+    }
+    let say = |key, fallback| crate::locale::tr(cx, key, fallback).to_owned();
+    let any = say("streams_filter_any", "Any");
+    let mut chips: Vec<gpui::AnyElement> = Vec::new();
+
+    let sorts = filters::Sort::ALL;
+    let sort = Dropdown {
+        id: "streams-sort",
+        name: crate::locale::tr(cx, "streams_sort_name", "Sort"),
+        label: view.sort.label(cx),
+        options: sorts
+            .iter()
+            .map(|sort| (sort.label(cx), *sort == view.sort))
+            .collect(),
+        enabled: true,
+        fill: false,
+    };
+    chips.push(
+        dropdown_chip(sort, a, cx, move |v, n, cx| {
+            v.app().stream_page.view.sort = sorts[n];
+            v.app().stream_menu = None;
+            cx.notify();
+        })
+        .into_any_element(),
+    );
+
+    let quality_counts: Vec<usize> = filters::QualityBucket::ALL
+        .iter()
+        .map(|quality| {
+            groups
+                .metas
+                .iter()
+                .filter(|meta| meta.quality == *quality)
+                .count()
+        })
+        .collect();
+    let mut quality_options = vec![(any.clone(), view.quality.is_none())];
+    let mut quality_values: Vec<Option<filters::QualityBucket>> = vec![None];
+    for (quality, count) in filters::QualityBucket::ALL.iter().zip(quality_counts) {
+        quality_options.push((
+            format!("{} ({count})", quality.label()),
+            view.quality == Some(*quality),
+        ));
+        quality_values.push(Some(*quality));
+    }
+    let quality = Dropdown {
+        id: "streams-quality",
+        name: crate::locale::tr(cx, "streams_filter_quality", "Quality"),
+        label: view.quality.map_or_else(
+            || say("streams_filter_quality", "Quality"),
+            |quality| quality.label().to_owned(),
+        ),
+        options: quality_options,
+        enabled: true,
+        fill: false,
+    };
+    chips.push(
+        dropdown_chip(quality, a, cx, move |v, n, cx| {
+            v.app().stream_page.view.quality = quality_values[n];
+            v.app().stream_menu = None;
+            cx.notify();
+        })
+        .into_any_element(),
+    );
+
+    let sources: Vec<(filters::SourceKind, usize)> = filters::SourceKind::ALL
+        .into_iter()
+        .filter_map(|source| {
+            let count = groups
+                .metas
+                .iter()
+                .filter(|meta| meta.source == Some(source))
+                .count();
+            (count > 0 || view.source == Some(source)).then_some((source, count))
+        })
+        .collect();
+    let mut source_options = vec![(any.clone(), view.source.is_none())];
+    let mut source_values: Vec<Option<filters::SourceKind>> = vec![None];
+    for &(source, count) in &sources {
+        source_options.push((
+            format!("{} ({count})", source.label()),
+            view.source == Some(source),
+        ));
+        source_values.push(Some(source));
+    }
+    let source = Dropdown {
+        id: "streams-source",
+        name: crate::locale::tr(cx, "streams_filter_source", "Source"),
+        label: view.source.map_or_else(
+            || say("streams_filter_source", "Source"),
+            |source| source.label().to_owned(),
+        ),
+        options: source_options,
+        enabled: true,
+        fill: false,
+    };
+    chips.push(
+        dropdown_chip(source, a, cx, move |v, n, cx| {
+            v.app().stream_page.view.source = source_values[n];
+            v.app().stream_menu = None;
+            cx.notify();
+        })
+        .into_any_element(),
+    );
+
+    let size_counts: Vec<usize> = filters::SizeBucket::ALL
+        .iter()
+        .map(|size| {
+            groups
+                .metas
+                .iter()
+                .filter(|meta| meta.size.is_some_and(|bytes| size.has(bytes)))
+                .count()
+        })
+        .collect();
+    let mut size_options = vec![(any.clone(), view.size.is_none())];
+    let mut size_values: Vec<Option<filters::SizeBucket>> = vec![None];
+    for (size, count) in filters::SizeBucket::ALL.iter().zip(size_counts) {
+        size_options.push((format!("{} ({count})", size.label(cx)), view.size == Some(*size)));
+        size_values.push(Some(*size));
+    }
+    let size = Dropdown {
+        id: "streams-size",
+        name: crate::locale::tr(cx, "streams_filter_size", "Size"),
+        label: view
+            .size
+            .map_or_else(|| say("streams_filter_size", "Size"), |size| size.label(cx)),
+        options: size_options,
+        enabled: true,
+        fill: false,
+    };
+    chips.push(
+        dropdown_chip(size, a, cx, move |v, n, cx| {
+            v.app().stream_page.view.size = size_values[n];
+            v.app().stream_menu = None;
+            cx.notify();
+        })
+        .into_any_element(),
+    );
+
+    let mut language_counts: HashMap<String, usize> = HashMap::new();
+    for meta in &groups.metas {
+        for language in &meta.languages {
+            *language_counts.entry(language.clone()).or_insert(0) += 1;
+        }
+    }
+    if let Some(selected) = &view.language {
+        language_counts.entry(selected.clone()).or_insert(0);
+    }
+    let mut languages: Vec<(String, usize)> = language_counts.into_iter().collect();
+    languages.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+    });
+    let mut language_options = vec![(any, view.language.is_none())];
+    let mut language_values: Vec<Option<String>> = vec![None];
+    for (language, count) in languages {
+        language_options.push((
+            format!("{language} ({count})"),
+            view.language.as_deref() == Some(language.as_str()),
+        ));
+        language_values.push(Some(language));
+    }
+    let language = Dropdown {
+        id: "streams-language",
+        name: crate::locale::tr(cx, "streams_filter_language", "Language"),
+        label: view
+            .language
+            .clone()
+            .unwrap_or_else(|| say("streams_filter_language", "Language")),
+        options: language_options,
+        enabled: true,
+        fill: false,
+    };
+    chips.push(
+        dropdown_chip(language, a, cx, move |v, n, cx| {
+            v.app().stream_page.view.language = language_values[n].clone();
+            v.app().stream_menu = None;
+            cx.notify();
+        })
+        .into_any_element(),
+    );
+
+    if view.is_filtered() {
+        chips.push(clear_filters_button("streams-clear-filters", a, cx));
+    }
+    row()
+        .id("stream-filters")
+        .w_full()
+        .flex_none()
+        .h(px(44.))
+        .px(px(12.))
+        .gap(px(8.))
+        .items_center()
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .steer(gpui::Axis::Horizontal, cx)
+        .children(chips)
+        .into_any_element()
+}
+
+fn clear_filters_button(id: &'static str, a: &Desktop, cx: &Context<Player>) -> gpui::AnyElement {
+    let label = crate::locale::tr(cx, "streams_filter_clear", "Clear filters").to_owned();
+    let button = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .flex_none()
+        .h(px(35.44))
+        .px(px(12.))
+        .rounded(px(12.))
+        .bg(text::card(a, 0.6))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .hover(|chip| chip.bg(text::card(a, 0.9)))
+        .on_click(cx.listener(|v, _, _, cx| {
+            v.app().stream_page.view.clear_filters();
+            cx.notify();
+        }))
+        .child(
+            text::text(14., 19.)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text::bright(1.))
+                .child(label),
+        );
+    let name = format!("{id}:key");
+    let ring = a
+        .spatial
+        .ring(name.clone(), 12., shell::colors(a).focus_ring.to_rgb_u32());
+    super::spatial::bare_target(button, name, a, cx, |v, cx| {
+        v.app().stream_page.view.clear_filters();
+        cx.notify();
+    })
+    .child(ring)
+    .into_any_element()
+}
+
+fn filtered_empty(a: &Desktop, cx: &Context<Player>) -> Div {
+    col()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .p(px(32.))
+        .child(
+            text::text(16., 22.)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text::muted(1.))
+                .child(crate::locale::tr(
+                    cx,
+                    "streams_filter_no_matches",
+                    "Nothing matches these filters",
+                )),
+        )
+        .child(
+            text::text(14., 18.)
+                .text_color(text::muted(0.75))
+                .child(crate::locale::tr(
+                    cx,
+                    "streams_filter_loosen",
+                    "Loosen a filter to see more.",
+                )),
+        )
+        .child(clear_filters_button("streams-clear-filters-empty", a, cx))
 }
 
 /// `ActiveScrapersStatusBlock`: the providers still being asked.
@@ -1627,10 +1985,7 @@ fn stream_grouping_follows_the_search_and_falls_back_to_addon_names() {
         group("plugin", "P", scrapers, false),
         group("slow", "Slow", vec![], true),
     ];
-    let rows: Vec<_> = described
-        .iter()
-        .flat_map(|g| g.streams.iter().cloned())
-        .collect();
+    let rows: Vec<_> = described.iter().flat_map(|g| g.streams.iter().cloned()).collect();
     let groups = Grouping::new(&rows, &described);
     // Providers that share a name stay apart, one with nothing is not listed, and scraper sources
     // are sorted by name under their provider.
@@ -1659,10 +2014,10 @@ fn stream_grouping_follows_the_search_and_falls_back_to_addon_names() {
     let groups = Grouping::new(&ready, &[]);
     assert_eq!(groups.entries(None), [H(0), R(0), R(2), H(1), R(1)]);
     let cache = Results::default();
-    let (_, first) = cache.viewport(&ready, &[], None);
+    let (_, first) = cache.viewport(&ready, &[], None, &filters::StreamView::default());
     assert!(first.list.is_none());
     assert!(cache.is_current(&first));
-    let (_, filtered) = cache.viewport(&ready, &[], Some("A"));
+    let (_, filtered) = cache.viewport(&ready, &[], Some("A"), &filters::StreamView::default());
     assert!(!cache.is_current(&first));
     assert!(cache.is_current(&filtered));
     cache.invalidate();

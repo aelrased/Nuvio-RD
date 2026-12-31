@@ -2,7 +2,10 @@
 //! channel guide, ESPN matches, an Xtream browser (live / movies / series) and a manage tab.
 use super::view::{col, row};
 use super::*;
-use gpui::{AnyElement, Div, ElementId, FontWeight, ObjectFit, Role, Stateful, SharedString, div, px, relative, rgb, rgba, uniform_list};
+use gpui::{
+    AnyElement, Div, ElementId, FontWeight, ObjectFit, Role, SharedString, Stateful, div, px, relative, rgb,
+    rgba, uniform_list,
+};
 use nuvio_iptv::adult;
 use nuvio_iptv::channels::{self as iptv_channels, Channel};
 use nuvio_iptv::epg::{self, EpgStore, EpgView};
@@ -278,16 +281,11 @@ fn open_parental_prompt(v: &mut Player, category: Option<String>, cx: &mut Conte
                         .flex()
                         .flex_col()
                         .gap(px(10.))
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .text_color(rgb(MUTED_COLOR))
-                                .child(text(
-                                    cx,
-                                    "live_tv_parental_unlock_hint",
-                                    "Enter the PIN to show adult channels and the adult movies & series library.",
-                                )),
-                        )
+                        .child(div().text_size(px(13.5)).text_color(rgb(MUTED_COLOR)).child(text(
+                            cx,
+                            "live_tv_parental_unlock_hint",
+                            "Enter the PIN to show adult channels and the adult movies & series library.",
+                        )))
                         .child(input)
                         .into_any_element(),
                 ),
@@ -609,8 +607,7 @@ fn attach_preview(
             return;
         }
     };
-    if let Some(viewport) =
-        crate::presentation::Viewport::new([640., 360.], 1.0, nuvio_core::ResizeMode::Fit)
+    if let Some(viewport) = crate::presentation::Viewport::new([640., 360.], 1.0, nuvio_core::ResizeMode::Fit)
     {
         connection.set_viewport(viewport);
     }
@@ -833,9 +830,7 @@ fn set_preview_volume(v: &mut Player, level: f64, cx: &mut Context<Player>) {
     let level = level.clamp(0., 1.);
     let state = &mut v.app().live_tv;
     if let Some(preview) = &state.preview {
-        let _ = preview
-            .connection
-            .try_send(crate::player::Command::Volume(level));
+        let _ = preview.connection.try_send(crate::player::Command::Volume(level));
     }
     state.preview_volume = level;
     state.preview_muted = level <= 0.001;
@@ -851,11 +846,7 @@ fn preview_toggle_mute(v: &mut Player, cx: &mut Context<Player>) {
     set_preview_volume(v, next, cx);
 }
 
-fn toggle_preview_expanded(
-    v: &mut Player,
-    window: &mut gpui::Window,
-    cx: &mut Context<Player>,
-) {
+fn toggle_preview_expanded(v: &mut Player, window: &mut gpui::Window, cx: &mut Context<Player>) {
     let expanded = !v.app().live_tv.preview_expanded;
     v.app().live_tv.preview_expanded = expanded;
     if expanded {
@@ -881,9 +872,7 @@ fn drag_preview_volume(v: &mut Player, event: &gpui::MouseMoveEvent, cx: &mut Co
     };
     let level = preview_volume_at(f32::from(event.position.x), left, width);
     if let Some(preview) = &state.preview {
-        let _ = preview
-            .connection
-            .try_send(crate::player::Command::Volume(level));
+        let _ = preview.connection.try_send(crate::player::Command::Volume(level));
     }
     state.preview_volume = level;
     state.preview_muted = level <= 0.001;
@@ -1107,8 +1096,7 @@ fn open_match_channels(v: &mut Player, game: Match, cx: &mut Context<Player>) {
                     .filter(|channel| crate::services::iptv::is_sports_channel(channel))
                     .collect();
             }
-            data.channels_for_match(&http, &portals, &local, &game)
-                .await
+            data.channels_for_match(&http, &portals, &local, &game).await
         });
         let result = work
             .await
@@ -1177,9 +1165,7 @@ fn open_xtream(v: &mut Player, portal_id: String, section: usize, cx: &mut Conte
     let account_portal_id = portal_id.clone();
     let work = rt().spawn(async move {
         let http = data.iptv_http()?;
-        let catalog = data
-            .fetch_catalog_section(&http, &portal, sec, false)
-            .await?;
+        let catalog = data.fetch_catalog_section(&http, &portal, sec, false).await?;
         let adult_categories = adult::adult_category_ids(&catalog.categories);
         let adult_items: HashSet<String> = catalog
             .items
@@ -1285,7 +1271,11 @@ fn open_series(v: &mut Player, portal_id: String, item: VodItem, cx: &mut Contex
         let done = work.await;
         let _ = this.update(cx, |v, cx| {
             let Some(a) = v.desktop.as_mut() else { return };
-            if a.live_tv.series.as_ref().is_none_or(|series| series.id != item.id) {
+            if a.live_tv
+                .series
+                .as_ref()
+                .is_none_or(|series| series.id != item.id)
+            {
                 return;
             }
             a.live_tv.xtream_loading = false;
@@ -1320,8 +1310,12 @@ fn add_portal(v: &mut Player, cx: &mut Context<Player>) {
     };
     if server.is_empty() || username.is_empty() || password.is_empty() {
         a.notify(
-            text(cx, "live_tv_manage_required", "Fill the server, username and password.")
-                .to_owned(),
+            text(
+                cx,
+                "live_tv_manage_required",
+                "Fill the server, username and password.",
+            )
+            .to_owned(),
         );
         cx.notify();
         return;
@@ -1373,7 +1367,14 @@ fn add_playlist(v: &mut Player, cx: &mut Context<Player>) {
     let source = a.fields.get(Field::PlaylistSource).trim().to_string();
     let mut name = a.fields.get(Field::PlaylistName).trim().to_string();
     if source.is_empty() {
-        a.notify(text(cx, "live_tv_manage_required_source", "Enter the playlist URL or file path.").to_owned());
+        a.notify(
+            text(
+                cx,
+                "live_tv_manage_required_source",
+                "Enter the playlist URL or file path.",
+            )
+            .to_owned(),
+        );
         cx.notify();
         return;
     }
@@ -1468,7 +1469,11 @@ fn edit_portal(v: &mut Player, id: &str, cx: &mut Context<Player>) {
 
 fn edit_playlist(v: &mut Player, id: &str, cx: &mut Context<Player>) {
     let Some(data) = v.app().data.clone() else { return };
-    let Some(playlist) = data.iptv_playlists().into_iter().find(|playlist| playlist.id == id) else {
+    let Some(playlist) = data
+        .iptv_playlists()
+        .into_iter()
+        .find(|playlist| playlist.id == id)
+    else {
         return;
     };
     let a = v.app();
@@ -1528,7 +1533,7 @@ fn remove_portal(v: &mut Player, id: &str, cx: &mut Context<Player>) {
             a.live_tv.series = None;
         }
         a.live_tv.epg.clear();
-    a.live_tv.live_guides.clear();
+        a.live_tv.live_guides.clear();
         reload(v, cx);
     }
     cx.notify();
@@ -1581,7 +1586,11 @@ fn pill(
         .border_color(if active { rgba(0xffffff00) } else { rgba(BORDER) })
         .bg(if active { rgb(ACCENT) } else { rgba(0xffffff0d) })
         .text_size(px(13.))
-        .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
         .text_color(rgb(TEXT_COLOR))
         .hover(move |s| if active { s } else { s.bg(rgba(CARD_HOVER)) })
         .on_click(cx.listener(move |v, _, _, cx| {
@@ -1619,7 +1628,13 @@ fn pane(a: &Desktop) -> Div {
         .overflow_hidden()
 }
 
-fn input_field(field: Field, id: &'static str, hint: &str, a: &Desktop, cx: &Context<Player>) -> Stateful<Div> {
+fn input_field(
+    field: Field,
+    id: &'static str,
+    hint: &str,
+    a: &Desktop,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
     let active = a.fields.focus == Some(field);
     super::text_field::input(field, id, hint, a, cx)
         .h(px(40.))
@@ -1659,7 +1674,10 @@ fn pane_heading(title: impl Into<SharedString>) -> Div {
 }
 
 fn muted_text(value: impl Into<SharedString>) -> Div {
-    div().text_size(px(13.)).text_color(rgb(MUTED_COLOR)).child(value.into())
+    div()
+        .text_size(px(13.))
+        .text_color(rgb(MUTED_COLOR))
+        .child(value.into())
 }
 
 fn switch_section(v: &mut Player, tab: Tab, cx: &mut Context<Player>) {
@@ -1761,7 +1779,11 @@ fn expanded_preview(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(muted_text(text(cx, "live_tv_loading_channel", "Loading channel…"))),
+                    .child(muted_text(text(
+                        cx,
+                        "live_tv_loading_channel",
+                        "Loading channel…",
+                    ))),
             )
         })
         .when_some(error, |root, error| {
@@ -1788,7 +1810,13 @@ fn expanded_preview(a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
         )
 }
 
-pub(super) fn page(a: &Desktop, width: f32, _height: f32, _window: &mut Window, cx: &mut Context<Player>) -> Div {
+pub(super) fn page(
+    a: &Desktop,
+    width: f32,
+    _height: f32,
+    _window: &mut Window,
+    cx: &mut Context<Player>,
+) -> Div {
     if a.live_tv.preview_expanded {
         return expanded_preview(a, width, cx);
     }
@@ -1813,10 +1841,7 @@ pub(super) fn page(a: &Desktop, width: f32, _height: f32, _window: &mut Window, 
         .when(is_rtl, |c| c.items_end())
         .child(top)
         .when_some(
-            a.live_tv
-                .error
-                .as_ref()
-                .filter(|_| a.live_tv.tab == Tab::Live),
+            a.live_tv.error.as_ref().filter(|_| a.live_tv.tab == Tab::Live),
             |col, error| col.child(error_note(error.clone())),
         )
         .child(body)
@@ -1833,20 +1858,17 @@ pub(super) fn page(a: &Desktop, width: f32, _height: f32, _window: &mut Window, 
 
 fn top_bar(a: &Desktop, cx: &Context<Player>) -> Div {
     let state = &a.live_tv;
-    let tabs = row()
-        .gap(px(6.))
-        .flex_none()
-        .children(Tab::SECTIONS.map(|tab| {
-            let (key, fallback) = tab.key();
-            let label = text(cx, key, fallback);
-            pill(
-                ElementId::Name(format!("ltv-section-{}", tab as usize).into()),
-                label,
-                state.tab == tab,
-                cx,
-                move |v, cx| switch_section(v, tab, cx),
-            )
-        }));
+    let tabs = row().gap(px(6.)).flex_none().children(Tab::SECTIONS.map(|tab| {
+        let (key, fallback) = tab.key();
+        let label = text(cx, key, fallback);
+        pill(
+            ElementId::Name(format!("ltv-section-{}", tab as usize).into()),
+            label,
+            state.tab == tab,
+            cx,
+            move |v, cx| switch_section(v, tab, cx),
+        )
+    }));
     let matches_label = text(cx, "live_tv_source_tab_matches", "Matches");
     let matches = pill(
         "ltv-top-matches",
@@ -1863,23 +1885,26 @@ fn top_bar(a: &Desktop, cx: &Context<Player>) -> Div {
         },
     );
     let add_label = text(cx, "live_tv_source_tab_add", "Add source");
-    let add = pill("ltv-top-add", add_label, state.tab == Tab::AddSource, cx, |v, cx| {
-        let a = v.app();
-        blur_live_inputs(a);
-        a.live_tv.stop_preview();
-        a.live_tv.tab = Tab::AddSource;
-        cx.notify();
-    });
-    let search = div()
-        .flex_1()
-        .min_w(px(160.))
-        .child(input_field(
-            Field::LiveTvSearch,
-            "livetv-search",
-            text(cx, "live_tv_search_channels_placeholder", "Search for a channel…"),
-            a,
-            cx,
-        ));
+    let add = pill(
+        "ltv-top-add",
+        add_label,
+        state.tab == Tab::AddSource,
+        cx,
+        |v, cx| {
+            let a = v.app();
+            blur_live_inputs(a);
+            a.live_tv.stop_preview();
+            a.live_tv.tab = Tab::AddSource;
+            cx.notify();
+        },
+    );
+    let search = div().flex_1().min_w(px(160.)).child(input_field(
+        Field::LiveTvSearch,
+        "livetv-search",
+        text(cx, "live_tv_search_channels_placeholder", "Search for a channel…"),
+        a,
+        cx,
+    ));
     row()
         .w_full()
         .min_w_0()
@@ -1931,7 +1956,13 @@ fn list_row(
                 .child(div().min_w_0().truncate().text_size(px(13.5)).child(label)),
         );
     if let Some(count) = count {
-        content = content.child(div().flex_none().text_size(px(12.5)).text_color(rgb(MUTED_COLOR)).child(count.to_string()));
+        content = content.child(
+            div()
+                .flex_none()
+                .text_size(px(12.5))
+                .text_color(rgb(MUTED_COLOR))
+                .child(count.to_string()),
+        );
     }
     div()
         .id(id)
@@ -1943,8 +1974,16 @@ fn list_row(
         .py(px(9.))
         .rounded(px(9.))
         .border_1()
-        .border_color(if active { rgba(0x3b82f680) } else { rgba(0xffffff00) })
-        .bg(if active { rgba(0x1d4ed84d) } else { rgba(0xffffff00) })
+        .border_color(if active {
+            rgba(0x3b82f680)
+        } else {
+            rgba(0xffffff00)
+        })
+        .bg(if active {
+            rgba(0x1d4ed84d)
+        } else {
+            rgba(0xffffff00)
+        })
         .hover(|s| s.bg(rgba(CARD_HOVER)))
         .on_click(cx.listener(move |v, _, _, cx| {
             cx.stop_propagation();
@@ -2028,9 +2067,7 @@ fn categories_column(a: &Desktop, cx: &Context<Player>) -> Div {
     let today_matches = state
         .matches
         .iter()
-        .filter(|game| {
-            game.start_ms >= now - 12 * 3_600_000 && game.start_ms <= now + 36 * 3_600_000
-        })
+        .filter(|game| game.start_ms >= now - 12 * 3_600_000 && game.start_ms <= now + 36 * 3_600_000)
         .count();
     let mut categories = state.channel_categories.clone();
     if !query.is_empty() {
@@ -2263,7 +2300,12 @@ fn channels_column(a: &Desktop, cx: &Context<Player>) -> Div {
                 .flex_1()
                 .min_w_0()
                 .child(pane_heading(title))
-                .child(div().text_size(px(11.5)).text_color(rgb(MUTED_COLOR)).child(count_text)),
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(MUTED_COLOR))
+                        .child(count_text),
+                ),
         )
         .child(
             row()
@@ -2285,11 +2327,17 @@ fn channels_column(a: &Desktop, cx: &Context<Player>) -> Div {
                     ))
                 })
                 .when(!match_mode, |r| {
-                    r.child(pill("ltv-sort", if state.sort_desc { "Z–A" } else { "A–Z" }, false, cx, |v, cx| {
-                        let state = &mut v.app().live_tv;
-                        state.sort_desc = !state.sort_desc;
-                        cx.notify();
-                    }))
+                    r.child(pill(
+                        "ltv-sort",
+                        if state.sort_desc { "Z–A" } else { "A–Z" },
+                        false,
+                        cx,
+                        |v, cx| {
+                            let state = &mut v.app().live_tv;
+                            state.sort_desc = !state.sort_desc;
+                            cx.notify();
+                        },
+                    ))
                     .child(pill(
                         "ltv-reload",
                         if state.loading {
@@ -2303,9 +2351,7 @@ fn channels_column(a: &Desktop, cx: &Context<Player>) -> Div {
                     ))
                 }),
         );
-    let match_error = match_mode
-        .then(|| state.match_channels_error.clone())
-        .flatten();
+    let match_error = match_mode.then(|| state.match_channels_error.clone()).flatten();
     let body = if match_mode && state.match_channels_loading {
         div()
             .flex_1()
@@ -2383,11 +2429,7 @@ fn channels_column(a: &Desktop, cx: &Context<Player>) -> Div {
         .size_full()
         .into_any_element()
     };
-    pane(a)
-        .w(px(340.))
-        .flex_none()
-        .child(header)
-        .child(body)
+    pane(a).w(px(340.)).flex_none().child(header).child(body)
 }
 
 fn channel_list_row(
@@ -2428,10 +2470,11 @@ fn channel_list_row(
         .child(letter);
     if let (Some(cache), Some(url)) = (a.data.as_ref().and_then(|data| data.images.clone()), logo) {
         avatar = avatar.child(
-            div()
-                .absolute()
-                .inset_0()
-                .child(a.artwork.fitted(cache, url, 192, 8., ObjectFit::Contain).size_full()),
+            div().absolute().inset_0().child(
+                a.artwork
+                    .fitted(cache, url, 192, 8., ObjectFit::Contain)
+                    .size_full(),
+            ),
         );
     }
     let fav_key = channel.key.clone();
@@ -2449,7 +2492,11 @@ fn channel_list_row(
         .when(is_rtl, |r| r.flex_row_reverse())
         .rounded(px(10.))
         .border_1()
-        .border_color(if selected { rgba(0x3b82f680) } else { rgba(0xffffff12) })
+        .border_color(if selected {
+            rgba(0x3b82f680)
+        } else {
+            rgba(0xffffff12)
+        })
         .bg(if selected { rgba(0x1d4ed84d) } else { rgba(CARD) })
         .hover(|s| s.bg(rgba(CARD_HOVER)))
         .on_click(cx.listener(move |v, _, _, cx| {
@@ -2502,7 +2549,11 @@ fn channel_list_row(
             div()
                 .id(ElementId::Name(format!("ltv-fav-{}", channel.key).into()))
                 .role(Role::Button)
-                .aria_label(text(cx, "live_tv_favorite", "Favorite"))
+                .aria_label(if favorite {
+                    text(cx, "live_tv_remove_favorite", "Remove from favorites")
+                } else {
+                    text(cx, "live_tv_add_favorite", "Add to favorites")
+                })
                 .flex_none()
                 .size(px(36.))
                 .flex()
@@ -2521,7 +2572,13 @@ fn channel_list_row(
         )
 }
 
-fn preview_action_button(channel: Option<Channel>, id: &'static str, label: &'static str, active: bool, cx: &Context<Player>) -> Stateful<Div> {
+fn preview_action_button(
+    channel: Option<Channel>,
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    cx: &Context<Player>,
+) -> Stateful<Div> {
     pill(id, label, active, cx, move |v, cx| {
         if let Some(channel) = channel.clone() {
             preview_button_action(v, channel, cx);
@@ -2693,7 +2750,13 @@ fn preview_column(a: &Desktop, cx: &Context<Player>) -> Div {
         "▶"
     };
     let screen_play = preview_action_button(selected.clone(), "ltv-preview-play", play_label, true, cx);
-    let controls_play = preview_action_button(selected.clone(), "ltv-preview-play-controls", play_label, true, cx);
+    let controls_play = preview_action_button(
+        selected.clone(),
+        "ltv-preview-play-controls",
+        play_label,
+        true,
+        cx,
+    );
     let volume = preview_volume_controls(a, cx);
     let full = preview_full_button(selected.clone(), "ltv-preview-full", "⛶", false, cx);
     let screen = div()
@@ -2732,11 +2795,13 @@ fn preview_column(a: &Desktop, cx: &Context<Player>) -> Div {
                         )
                     })
                     .when(preview_loading, |s| {
-                        s.child(muted_text(text(cx, "live_tv_loading_channel", "Loading channel…")))
+                        s.child(muted_text(text(
+                            cx,
+                            "live_tv_loading_channel",
+                            "Loading channel…",
+                        )))
                     })
-                    .when_some(preview_error.clone(), |s, error| {
-                        s.child(error_note(error))
-                    })
+                    .when_some(preview_error.clone(), |s, error| s.child(error_note(error)))
                     .child(screen_play),
             )
         })
@@ -2761,16 +2826,57 @@ fn preview_column(a: &Desktop, cx: &Context<Player>) -> Div {
                 )
                 .child(full),
         );
-    let caption = div()
+    let favorite = selected
+        .as_ref()
+        .is_some_and(|channel| state.favorites.contains(&channel.key));
+    let favorite_button = selected.as_ref().map(|channel| {
+        let key = channel.key.clone();
+        let label = if favorite {
+            text(cx, "live_tv_remove_favorite", "Remove from favorites")
+        } else {
+            text(cx, "live_tv_add_favorite", "Add to favorites")
+        };
+        div()
+            .id("ltv-preview-fav")
+            .role(Role::Button)
+            .aria_label(label)
+            .flex_none()
+            .size(px(30.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .text_size(px(16.))
+            .text_color(rgb(if favorite { 0xfacc15 } else { MUTED_COLOR }))
+            .hover(|s| s.bg(rgba(CARD_HOVER)))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                cx.stop_propagation();
+                toggle_favorite(v, &key, cx);
+            }))
+            .child(if favorite { "★" } else { "☆" })
+    });
+    let caption = row()
         .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
         .px(px(8.))
-        .text_size(px(13.))
-        .text_color(rgb(MUTED_COLOR))
-        .when(is_rtl, |c| c.text_align(gpui::TextAlign::Right))
-        .child(selected.as_ref().map_or_else(
-            || text(cx, "live_tv_preview_hint", "Choose a channel to show it here.").to_string(),
-            |channel| format!("{} · {}", channel.name, channel.addon_name),
-        ));
+        .when(is_rtl, |r| r.flex_row_reverse())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(rgb(MUTED_COLOR))
+                .when(is_rtl, |c| c.text_align(gpui::TextAlign::Right))
+                .child(selected.as_ref().map_or_else(
+                    || text(cx, "live_tv_preview_hint", "Choose a channel to show it here.").to_string(),
+                    |channel| format!("{} · {}", channel.name, channel.addon_name),
+                )),
+        )
+        .children(favorite_button);
     let guide_area = guide_panel(a, selected.as_ref(), cx);
     pane(a)
         .flex_1()
@@ -2831,8 +2937,12 @@ fn guide_panel(a: &Desktop, selected: Option<&Channel>, cx: &Context<Player>) ->
             .take(24)
             .collect();
         if current.is_none() && upcoming.is_empty() {
-            muted_text(text(cx, "live_tv_guide_empty", "No guide is available for this channel."))
-                .into_any_element()
+            muted_text(text(
+                cx,
+                "live_tv_guide_empty",
+                "No guide is available for this channel.",
+            ))
+            .into_any_element()
         } else {
             let mut list = col().w_full().gap(px(8.));
             if let Some(program) = current {
@@ -2947,11 +3057,7 @@ fn guide_panel(a: &Desktop, selected: Option<&Channel>, cx: &Context<Player>) ->
                                 .w(px(92.))
                                 .text_size(px(11.5))
                                 .text_color(rgb(MUTED_COLOR))
-                                .child(format!(
-                                    "{} - {}",
-                                    clock(program.start_ms),
-                                    clock(program.end_ms)
-                                )),
+                                .child(format!("{} - {}", clock(program.start_ms), clock(program.end_ms))),
                         )
                         .child(
                             div()
@@ -2967,23 +3073,21 @@ fn guide_panel(a: &Desktop, selected: Option<&Channel>, cx: &Context<Player>) ->
             list.into_any_element()
         }
     } else {
-        muted_text(text(cx, "live_tv_guide_empty", "No guide is available for this channel."))
-            .into_any_element()
+        muted_text(text(
+            cx,
+            "live_tv_guide_empty",
+            "No guide is available for this channel.",
+        ))
+        .into_any_element()
     };
-    col()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .gap(px(8.))
-        .child(head)
-        .child(
-            div()
-                .id("ltv-guide-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(body),
-        )
+    col().flex_1().min_h_0().w_full().gap(px(8.)).child(head).child(
+        div()
+            .id("ltv-guide-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(body),
+    )
 }
 
 fn vod_body(a: &Desktop, cx: &Context<Player>) -> Div {
@@ -2996,17 +3100,20 @@ fn vod_body(a: &Desktop, cx: &Context<Player>) -> Div {
         .map(|data| data.iptv_portals())
         .unwrap_or_default();
     if portals.is_empty() {
-        return pane(a).flex_1().min_h_0().child(
-            col()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(muted_text(text(
-                    cx,
-                    "live_tv_xtream_no_portals",
-                    "Add an Xtream portal in Add source first.",
-                ))),
-        );
+        return pane(a)
+            .flex_1()
+            .min_h_0()
+            .child(
+                col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(muted_text(text(
+                        cx,
+                        "live_tv_xtream_no_portals",
+                        "Add an Xtream portal in Add source first.",
+                    ))),
+            );
     }
     let section = if state.tab == Tab::Series { 2usize } else { 1usize };
     let portal_chips = row()
@@ -3095,7 +3202,10 @@ fn vod_body(a: &Desktop, cx: &Context<Player>) -> Div {
                     &episode.id,
                     episode.container_extension.as_deref().unwrap_or("mp4"),
                 );
-                let title = format!("S{:02}E{:02} · {}", episode.season, episode.episode, episode.title);
+                let title = format!(
+                    "S{:02}E{:02} · {}",
+                    episode.season, episode.episode, episode.title
+                );
                 let label = format!("{} {}", series.name, title);
                 let base = row()
                     .id(ElementId::Name(format!("xt-episode-{}", episode.id).into()))
@@ -3310,7 +3420,14 @@ fn vod_body(a: &Desktop, cx: &Context<Player>) -> Div {
         .min_h_0()
         .gap(px(8.))
         .when(is_rtl, |c| c.items_end())
-        .child(row().w_full().gap(px(8.)).when(is_rtl, |r| r.flex_row_reverse()).child(portal_chips).child(account))
+        .child(
+            row()
+                .w_full()
+                .gap(px(8.))
+                .when(is_rtl, |r| r.flex_row_reverse())
+                .child(portal_chips)
+                .child(account),
+        )
         .child(content)
 }
 
@@ -3385,7 +3502,9 @@ fn xstream_card(
         );
     }
     div()
-        .id(ElementId::Name(format!("xt-item-{}-{}", item.section, item.id).into()))
+        .id(ElementId::Name(
+            format!("xt-item-{}-{}", item.section, item.id).into(),
+        ))
         .role(Role::Button)
         .aria_label(name.clone())
         .cursor_pointer()
@@ -3428,6 +3547,243 @@ fn xstream_card(
         .child(div().w_full().truncate().text_size(px(13.5)).child(name))
 }
 
+fn match_logo(a: &Desktop, url: Option<&str>, size: f32, fallback: &str) -> Div {
+    let remote = url
+        .map(str::trim)
+        .filter(|url| url.starts_with("http"))
+        .map(str::to_owned);
+    let letter = fallback
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .unwrap_or('•')
+        .to_uppercase()
+        .collect::<String>();
+    let mut badge = div()
+        .relative()
+        .flex_none()
+        .w(px(size))
+        .h(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(size * 0.38))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgba(0xffffffb3))
+        .child(letter);
+    if remote.is_none() {
+        badge = badge.rounded_full().bg(rgba(0xffffff14));
+    }
+    if let (Some(cache), Some(url)) = (a.data.as_ref().and_then(|data| data.images.clone()), remote) {
+        badge = badge.child(
+            div().absolute().inset_0().child(
+                a.artwork
+                    .fitted(cache, url, (size * 2.) as u32, 8., ObjectFit::Contain)
+                    .size_full(),
+            ),
+        );
+    }
+    badge
+}
+
+fn match_side(team: &nuvio_iptv::matches::Team, a: &Desktop) -> Div {
+    col()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(5.))
+        .child(match_logo(a, team.logo.as_deref(), 42., &team.name))
+        .child(
+            div()
+                .w_full()
+                .truncate()
+                .text_align(gpui::TextAlign::Center)
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT_COLOR))
+                .child(team.name.clone()),
+        )
+}
+
+fn match_card(index: usize, game: &Match, a: &Desktop, is_rtl: bool, cx: &Context<Player>) -> Stateful<Div> {
+    let live = game.state == "in";
+    let finished = game.state == "post";
+    let upcoming = !live && !finished;
+    let detail = game.detail.clone().unwrap_or_default();
+    let click = game.clone();
+    let top = {
+        let mut top = row()
+            .w_full()
+            .items_center()
+            .gap(px(7.))
+            .when(is_rtl, |r| r.flex_row_reverse())
+            .child(match_logo(a, game.league_logo.as_deref(), 18., &game.league))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED_COLOR))
+                    .child(game.league.clone()),
+            );
+        if live {
+            let words = if detail.trim().is_empty() {
+                text(cx, "live_tv_live", "LIVE").to_owned()
+            } else {
+                format!("{} {}", text(cx, "live_tv_live", "LIVE"), detail.trim())
+            };
+            top = top.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(7.))
+                    .py(px(3.))
+                    .rounded(px(5.))
+                    .bg(rgb(0xe5383b))
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0xffffff))
+                    .child("●")
+                    .child(words),
+            );
+        } else {
+            let when = if !detail.trim().is_empty() {
+                detail.clone()
+            } else if finished {
+                "FT".to_owned()
+            } else {
+                clock(game.start_ms)
+            };
+            top = top.child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if finished {
+                        rgb(MUTED_COLOR)
+                    } else {
+                        rgb(TEXT_COLOR)
+                    })
+                    .child(when),
+            );
+        }
+        top
+    };
+    let has_teams = !game.home.name.trim().is_empty() && !game.away.name.trim().is_empty();
+    let body = if has_teams {
+        let score = if upcoming {
+            text(cx, "live_tv_vs", "vs").to_owned()
+        } else {
+            let value =
+                |team: &nuvio_iptv::matches::Team| team.score.clone().unwrap_or_else(|| "-".to_owned());
+            format!("{}  {}", value(&game.home), value(&game.away))
+        };
+        row()
+            .w_full()
+            .flex_1()
+            .items_center()
+            .gap(px(10.))
+            .when(is_rtl, |r| r.flex_row_reverse())
+            .child(match_side(&game.home, a))
+            .child(
+                div()
+                    .w(px(66.))
+                    .flex_none()
+                    .text_center()
+                    .text_size(px(if upcoming { 13. } else { 20. }))
+                    .font_weight(if upcoming {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::BLACK
+                    })
+                    .text_color(if upcoming {
+                        rgba(0xffffff8c)
+                    } else {
+                        rgb(TEXT_COLOR)
+                    })
+                    .child(score),
+            )
+            .child(match_side(&game.away, a))
+    } else {
+        let title = if !game.home.name.trim().is_empty() {
+            game.home.name.clone()
+        } else {
+            game.title()
+        };
+        row()
+            .w_full()
+            .flex_1()
+            .items_center()
+            .gap(px(12.))
+            .when(is_rtl, |r| r.flex_row_reverse())
+            .child(match_logo(a, game.league_logo.as_deref(), 38., &game.league))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(TEXT_COLOR))
+                    .line_clamp(2)
+                    .child(title),
+            )
+    };
+    let channels = game
+        .broadcasts
+        .iter()
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("   ");
+    let channel_line = if channels.trim().is_empty() {
+        text(cx, "live_tv_matches_search_channels", "Search your portals").to_owned()
+    } else {
+        channels
+    };
+    let footer = row()
+        .w_full()
+        .items_center()
+        .gap(px(6.))
+        .when(is_rtl, |r| r.flex_row_reverse())
+        .child(div().flex_none().text_size(px(11.)).child("📺"))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.))
+                .text_color(rgb(MUTED_COLOR))
+                .child(channel_line),
+        );
+    div()
+        .id(ElementId::Name(format!("match-{index}").into()))
+        .role(Role::Button)
+        .aria_label(game.title())
+        .cursor_pointer()
+        .flex_none()
+        .w(px(300.))
+        .h(px(184.))
+        .p(px(14.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(rgba(0xffffff12))
+        .bg(rgba(CARD))
+        .hover(|s| s.bg(rgba(CARD_HOVER)))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap(px(8.))
+        .on_click(cx.listener(move |v, _, _, cx| {
+            cx.stop_propagation();
+            open_match_channels(v, click.clone(), cx);
+        }))
+        .child(top)
+        .child(body)
+        .child(footer)
+}
+
 fn matches_body(a: &Desktop, cx: &Context<Player>) -> Div {
     let is_rtl = rtl(cx);
     let state = &a.live_tv;
@@ -3452,83 +3808,75 @@ fn matches_body(a: &Desktop, cx: &Context<Player>) -> Div {
     } else if state.matches.is_empty() {
         muted_text(text(cx, "live_tv_matches_empty", "No matches right now.")).into_any_element()
     } else {
+        let mut shelves: Vec<(String, Vec<usize>)> = Vec::new();
+        let live: Vec<usize> = state
+            .matches
+            .iter()
+            .enumerate()
+            .filter_map(|(index, game)| (game.state == "in").then_some(index))
+            .collect();
+        if !live.is_empty() {
+            shelves.push((text(cx, "live_tv_matches_live_now", "Live now").to_owned(), live));
+        }
+        for (index, game) in state.matches.iter().enumerate() {
+            if game.state == "in" {
+                continue;
+            }
+            if let Some((_, games)) = shelves.iter_mut().find(|(name, _)| name == &game.league) {
+                games.push(index);
+            } else {
+                shelves.push((game.league.clone(), vec![index]));
+            }
+        }
         col()
             .w_full()
-            .gap(px(6.))
-            .children(state.matches.iter().enumerate().map(|(index, game)| {
-                let live = game.state == "in";
-                let score = |team: &nuvio_iptv::matches::Team| match (&team.score, team.name.is_empty()) {
-                    (Some(score), false) => format!("{} {}", team.name, score),
-                    (_, false) => team.name.clone(),
-                    _ => String::new(),
-                };
-                let teams = match (score(&game.home), score(&game.away)) {
-                    (home, away) if away.is_empty() => home,
-                    (home, away) => format!("{home}  -  {away}"),
-                };
-                let game_click = game.clone();
-                row()
-                    .id(ElementId::Name(format!("match-{index}").into()))
-                    .role(Role::Button)
-                    .aria_label(game.title())
-                    .cursor_pointer()
+            .gap(px(18.))
+            .pt(px(4.))
+            .children(shelves.into_iter().enumerate().map(|(shelf, (title, indices))| {
+                col()
                     .w_full()
-                    .gap(px(12.))
-                    .p(px(12.))
-                    .rounded(px(10.))
-                    .bg(if live { rgba(0x1d4ed84d) } else { rgba(CARD) })
-                    .hover(|s| s.bg(rgba(CARD_HOVER)))
-                    .when(is_rtl, |r| r.flex_row_reverse())
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        cx.stop_propagation();
-                        open_match_channels(v, game_click.clone(), cx);
-                    }))
+                    .gap(px(8.))
                     .child(
                         div()
-                            .w(px(150.))
-                            .flex_none()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED_COLOR))
-                            .child(game.league.clone()),
+                            .px(px(4.))
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(TEXT_COLOR))
+                            .child(title),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(teams),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.5))
-                            .text_color(if live { rgb(TEXT_COLOR) } else { rgb(MUTED_COLOR) })
-                            .child(game.detail.clone().unwrap_or_default()),
+                        row()
+                            .id(ElementId::Name(format!("match-shelf-{shelf}").into()))
+                            .w_full()
+                            .gap(px(12.))
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .steer(gpui::Axis::Horizontal, cx)
+                            .children(indices.into_iter().map(|index| {
+                                match_card(index, &state.matches[index], a, is_rtl, cx).into_any_element()
+                            })),
                     )
                     .into_any_element()
             }))
             .into_any_element()
     };
-    pane(a)
-        .flex_1()
-        .min_h_0()
-        .child(head)
-        .child(
-            div()
-                .id("matches-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(list),
-        )
+    pane(a).flex_1().min_h_0().child(head).child(
+        div()
+            .id("matches-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(list),
+    )
 }
 
 fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
     let Some(data) = a.data.as_ref() else {
-        return pane(a).flex_1().min_h_0().child(muted_text("No profile")).into_any_element();
+        return pane(a)
+            .flex_1()
+            .min_h_0()
+            .child(muted_text("No profile"))
+            .into_any_element();
     };
     let portals = data.iptv_portals();
     let playlists = data.iptv_playlists();
@@ -3586,7 +3934,8 @@ fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
         })
         .collect();
     if portal_list.is_empty() {
-        portal_list.push(muted_text(text(cx, "live_tv_manage_no_portals", "No portals saved.")).into_any_element());
+        portal_list
+            .push(muted_text(text(cx, "live_tv_manage_no_portals", "No portals saved.")).into_any_element());
     }
     let mut playlist_list: Vec<AnyElement> = playlists
         .iter()
@@ -3643,10 +3992,16 @@ fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
         })
         .collect();
     if playlist_list.is_empty() {
-        playlist_list.push(muted_text(text(cx, "live_tv_manage_no_playlists", "No playlists saved.")).into_any_element());
+        playlist_list.push(
+            muted_text(text(cx, "live_tv_manage_no_playlists", "No playlists saved.")).into_any_element(),
+        );
     }
     let portals_card = card(a)
-        .child(section_label(text(cx, "live_tv_manage_portals", "XTREAM PORTALS")))
+        .child(section_label(text(
+            cx,
+            "live_tv_manage_portals",
+            "XTREAM PORTALS",
+        )))
         .child(muted_text(text(
             cx,
             "live_tv_manage_portal_hint",
@@ -3658,10 +4013,34 @@ fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
                 .gap(px(8.))
                 .flex_wrap()
                 .when(is_rtl, |r| r.flex_row_reverse())
-                .child(div().flex_1().min_w(px(150.)).child(input_field(Field::PortalName, "portal-name", text(cx, "live_tv_manage_name", "Name"), a, cx)))
-                .child(div().flex_1().min_w(px(220.)).child(input_field(Field::PortalServer, "portal-server", text(cx, "live_tv_manage_server", "Server URL or get.php link"), a, cx)))
-                .child(div().flex_1().min_w(px(140.)).child(input_field(Field::PortalUsername, "portal-username", text(cx, "live_tv_manage_username", "Username"), a, cx)))
-                .child(div().flex_1().min_w(px(140.)).child(input_field(Field::PortalPassword, "portal-password", text(cx, "live_tv_manage_password", "Password"), a, cx))),
+                .child(div().flex_1().min_w(px(150.)).child(input_field(
+                    Field::PortalName,
+                    "portal-name",
+                    text(cx, "live_tv_manage_name", "Name"),
+                    a,
+                    cx,
+                )))
+                .child(div().flex_1().min_w(px(220.)).child(input_field(
+                    Field::PortalServer,
+                    "portal-server",
+                    text(cx, "live_tv_manage_server", "Server URL or get.php link"),
+                    a,
+                    cx,
+                )))
+                .child(div().flex_1().min_w(px(140.)).child(input_field(
+                    Field::PortalUsername,
+                    "portal-username",
+                    text(cx, "live_tv_manage_username", "Username"),
+                    a,
+                    cx,
+                )))
+                .child(div().flex_1().min_w(px(140.)).child(input_field(
+                    Field::PortalPassword,
+                    "portal-password",
+                    text(cx, "live_tv_manage_password", "Password"),
+                    a,
+                    cx,
+                ))),
         )
         .child(
             row()
@@ -3694,7 +4073,11 @@ fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
                 ))),
         );
     let playlists_card = card(a)
-        .child(section_label(text(cx, "live_tv_manage_playlists", "M3U PLAYLISTS")))
+        .child(section_label(text(
+            cx,
+            "live_tv_manage_playlists",
+            "M3U PLAYLISTS",
+        )))
         .child(muted_text(text(
             cx,
             "live_tv_manage_playlist_hint",
@@ -3706,8 +4089,20 @@ fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
                 .gap(px(8.))
                 .flex_wrap()
                 .when(is_rtl, |r| r.flex_row_reverse())
-                .child(div().flex_1().min_w(px(150.)).child(input_field(Field::PlaylistName, "playlist-name", text(cx, "live_tv_manage_name", "Name"), a, cx)))
-                .child(div().flex_1().min_w(px(260.)).child(input_field(Field::PlaylistSource, "playlist-source", text(cx, "live_tv_manage_source", "Playlist URL or file path"), a, cx)))
+                .child(div().flex_1().min_w(px(150.)).child(input_field(
+                    Field::PlaylistName,
+                    "playlist-name",
+                    text(cx, "live_tv_manage_name", "Name"),
+                    a,
+                    cx,
+                )))
+                .child(div().flex_1().min_w(px(260.)).child(input_field(
+                    Field::PlaylistSource,
+                    "playlist-source",
+                    text(cx, "live_tv_manage_source", "Playlist URL or file path"),
+                    a,
+                    cx,
+                )))
                 .child(pill(
                     "playlist-add",
                     if a.live_tv.editing_playlist.is_some() {
@@ -3744,18 +4139,13 @@ fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
                 .gap(px(8.))
                 .flex_wrap()
                 .when(is_rtl, |r| r.flex_row_reverse())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(180.))
-                        .child(input_field(
-                            Field::LiveTvParentalPin,
-                            "parental-pin",
-                            text(cx, "live_tv_parental_pin_placeholder", "Set a 4–8 digit PIN"),
-                            a,
-                            cx,
-                        )),
-                )
+                .child(div().flex_1().min_w(px(180.)).child(input_field(
+                    Field::LiveTvParentalPin,
+                    "parental-pin",
+                    text(cx, "live_tv_parental_pin_placeholder", "Set a 4–8 digit PIN"),
+                    a,
+                    cx,
+                )))
                 .child(pill(
                     "parental-set-pin",
                     text(cx, "live_tv_parental_set_pin", "Set PIN"),
@@ -3775,7 +4165,11 @@ fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
                     if parental.hide_channels {
                         text(cx, "live_tv_parental_hide_channels_on", "Hide adult channels: On")
                     } else {
-                        text(cx, "live_tv_parental_hide_channels_off", "Hide adult channels: Off")
+                        text(
+                            cx,
+                            "live_tv_parental_hide_channels_off",
+                            "Hide adult channels: Off",
+                        )
                     },
                     parental.hide_channels,
                     cx,
@@ -3794,9 +4188,17 @@ fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
                 .child(pill(
                     "parental-hide-library",
                     if parental.hide_library {
-                        text(cx, "live_tv_parental_hide_library_on", "Hide adult movies & series: On")
+                        text(
+                            cx,
+                            "live_tv_parental_hide_library_on",
+                            "Hide adult movies & series: On",
+                        )
                     } else {
-                        text(cx, "live_tv_parental_hide_library_off", "Hide adult movies & series: Off")
+                        text(
+                            cx,
+                            "live_tv_parental_hide_library_off",
+                            "Hide adult movies & series: Off",
+                        )
                     },
                     parental.hide_library,
                     cx,
@@ -3837,18 +4239,13 @@ fn manage_body(a: &Desktop, cx: &Context<Player>) -> AnyElement {
                     .gap(px(8.))
                     .flex_wrap()
                     .when(is_rtl, |r| r.flex_row_reverse())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(180.))
-                            .child(input_field(
-                                Field::LiveTvParentalPin,
-                                "parental-new-pin",
-                                text(cx, "live_tv_parental_new_pin", "New PIN (4–8 digits)"),
-                                a,
-                                cx,
-                            )),
-                    )
+                    .child(div().flex_1().min_w(px(180.)).child(input_field(
+                        Field::LiveTvParentalPin,
+                        "parental-new-pin",
+                        text(cx, "live_tv_parental_new_pin", "New PIN (4–8 digits)"),
+                        a,
+                        cx,
+                    )))
                     .child(pill(
                         "parental-change-pin",
                         text(cx, "live_tv_parental_change_pin", "Change PIN"),

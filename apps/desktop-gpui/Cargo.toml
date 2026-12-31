@@ -61,6 +61,7 @@ fast_image_resize = { version = "6", default-features = false, features = ["std"
 resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 # Inline badge artwork, using the same data URL parser as usvg.
 data-url = "0.3"
+regex = "1"
 
 # `video_surface.rs`, and what `crates/nuvio-platform/src/sleep.rs` uses.
 [target.'cfg(windows)'.dependencies]

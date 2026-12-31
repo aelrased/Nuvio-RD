@@ -39,6 +39,9 @@ pub struct Team {
 #[serde(rename_all = "camelCase")]
 pub struct Match {
     pub league: String,
+    /// The league's own crest, when ESPN sends one.
+    #[serde(default)]
+    pub league_logo: Option<String>,
     pub home: Team,
     pub away: Team,
     /// `pre`, `in` or `post`.
@@ -47,6 +50,9 @@ pub struct Match {
     pub detail: Option<String>,
     /// Kickoff/start time in epoch milliseconds.
     pub start_ms: i64,
+    /// TV networks ESPN lists for this fixture, where it is shown.
+    #[serde(default)]
+    pub broadcasts: Vec<String>,
 }
 
 impl Match {
@@ -72,11 +78,16 @@ fn text(value: &serde_json::Value, path: &[&str]) -> Option<String> {
 }
 
 fn team(value: &serde_json::Value, side: &str) -> Team {
-    let side = value.get("competitors").and_then(|c| c.as_array()).and_then(|rows| {
-        rows.iter().find(|row| {
-            row.get("homeAway").and_then(|v| v.as_str()).is_some_and(|value| value.eq_ignore_ascii_case(side))
-        })
-    });
+    let side = value
+        .get("competitors")
+        .and_then(|c| c.as_array())
+        .and_then(|rows| {
+            rows.iter().find(|row| {
+                row.get("homeAway")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|value| value.eq_ignore_ascii_case(side))
+            })
+        });
     let Some(side) = side else {
         return Team::default();
     };
@@ -93,11 +104,50 @@ fn team(value: &serde_json::Value, side: &str) -> Team {
     }
 }
 
+fn league_logo(json: &serde_json::Value, league: &str) -> Option<String> {
+    let leagues = json.get("leagues").and_then(|value| value.as_array())?;
+    let chosen = leagues
+        .iter()
+        .find(|item| text(item, &["name"]).is_some_and(|name| name.eq_ignore_ascii_case(league)))
+        .or_else(|| leagues.first())?;
+    let logos = chosen.get("logos").and_then(|value| value.as_array())?;
+    let default = logos
+        .iter()
+        .find(|logo| {
+            logo.get("rel")
+                .and_then(|rel| rel.as_array())
+                .is_some_and(|rels| rels.iter().any(|rel| rel.as_str() == Some("default")))
+        })
+        .or_else(|| logos.first());
+    default
+        .and_then(|logo| text(logo, &["href"]))
+        .filter(|url| url.starts_with("http"))
+}
+
+fn broadcasts(competition: &serde_json::Value) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let Some(entries) = competition.get("broadcasts").and_then(|value| value.as_array()) else {
+        return names;
+    };
+    for entry in entries {
+        let Some(list) = entry.get("names").and_then(|value| value.as_array()) else {
+            continue;
+        };
+        for name in list.iter().filter_map(|name| name.as_str()).map(str::trim) {
+            if !name.is_empty() && !names.iter().any(|known| known == name) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
 /// Parses an ESPN scoreboard answer (`/scoreboard`) for one league.
 pub fn parse_scoreboard(league: &str, body: &str) -> Vec<Match> {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
         return Vec::new();
     };
+    let logo = league_logo(&json, league);
     let Some(events) = json.get("events").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
@@ -107,7 +157,11 @@ pub fn parse_scoreboard(league: &str, body: &str) -> Vec<Match> {
             let date = text(event, &["date"])?;
             // `2026-01-01T20:00Z` → epoch ms (UTC assumed, no external date crate).
             let start_ms = parse_iso_ms(&date).unwrap_or(0);
-            let competition = event.get("competitions").and_then(|c| c.as_array()).and_then(|rows| rows.first()).unwrap_or(event);
+            let competition = event
+                .get("competitions")
+                .and_then(|c| c.as_array())
+                .and_then(|rows| rows.first())
+                .unwrap_or(event);
             let state = text(competition, &["status", "type", "state"])
                 .or_else(|| text(event, &["status", "type", "state"]))
                 .unwrap_or_else(|| "pre".into());
@@ -133,11 +187,13 @@ pub fn parse_scoreboard(league: &str, body: &str) -> Vec<Match> {
             }
             Some(Match {
                 league: league.to_string(),
+                league_logo: logo.clone(),
                 home,
                 away,
                 state,
                 detail,
                 start_ms,
+                broadcasts: broadcasts(competition),
             })
         })
         .collect()
@@ -207,7 +263,7 @@ mod tests {
 
     #[test]
     fn scoreboards_parse_teams_and_states() {
-        let body = r#"{"events":[{
+        let body = r#"{"leagues":[{"name":"Premier League","logos":[{"href":"https://i/league.png","rel":["full","default"]}]}],"events":[{
             "date":"2026-01-01T20:00Z",
             "name":"Team A at Team B",
             "competitions":[{
@@ -215,7 +271,8 @@ mod tests {
                 "competitors":[
                     {"homeAway":"home","score":"2","team":{"displayName":"Team B","abbreviation":"B","logo":"https://i/b.png"}},
                     {"homeAway":"away","score":"1","team":{"displayName":"Team A","abbreviation":"A"}}
-                ]
+                ],
+                "broadcasts":[{"names":["Sky Sports","ESPN"]},{"names":["ESPN"]}]
             }]
         },{"date":"2026-01-02T18:30:00Z","name":"Fight Night","competitions":[{"status":{"type":{"state":"pre","shortDetail":"8:30 PM"}},"competitors":[]}]}]}"#;
         let matches = parse_scoreboard("Premier League", body);
@@ -224,6 +281,8 @@ mod tests {
         assert_eq!(matches[0].state, "in");
         assert_eq!(matches[0].detail.as_deref(), Some("67'"));
         assert_eq!(matches[0].home.score.as_deref(), Some("2"));
+        assert_eq!(matches[0].league_logo.as_deref(), Some("https://i/league.png"));
+        assert_eq!(matches[0].broadcasts, ["Sky Sports", "ESPN"]);
         assert!(matches[0].start_ms > 0);
         assert_eq!(matches[1].title(), "Fight Night");
         assert_eq!(matches[1].away.name, "");
