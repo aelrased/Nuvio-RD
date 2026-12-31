@@ -458,7 +458,8 @@ pub fn search_url_general(
     };
     let mut builder = api_url(indexer, "search")?;
     set_query_parameter(&mut builder, "q", &query);
-    set_query_parameter(&mut builder, "cat", if request.series { "5000" } else { "2000" });
+    // No `cat`: aggregators such as NZB Atlas file some series under other categories, so a
+    // category-limited general search hides releases that title and episode checks already keep.
     set_query_parameter(&mut builder, "limit", &caps.limit.clamp(1, 100).to_string());
     set_query_parameter(&mut builder, "offset", &offset.to_string());
     Ok(Some(builder))

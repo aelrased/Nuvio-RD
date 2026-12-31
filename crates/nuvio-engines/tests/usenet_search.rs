@@ -305,11 +305,61 @@ fn foreign_title_uses_general_search_without_trying_every_alias_first() {
         Some("Test.Movie.2020.2160p.WEB-DL.DDP5.1.H.265-GRP")
     );
     assert!(indexer.count("t=search") >= 1);
-    // caps + the first movie search + one general search; the title that the first search used
-    // is not sent to movie-search again, and the aliases are never reached.
+    // Every alias is tried (concurrently, in bounded batches) so sources named by different
+    // translated titles come back together instead of stopping at the first alias with a hit.
     assert!(
-        indexer.requests.lock().unwrap().len() <= 3,
+        indexer.requests.lock().unwrap().len() <= 10,
         "requests: {:?}",
         indexer.requests.lock().unwrap()
     );
+}
+
+#[test]
+fn every_title_alias_contributes_its_sources() {
+    const GENERAL_CAPS: &str = r#"<caps><limits max="2"/><searching><search available="yes"/>
+<movie-search available="yes" supportedParams="q"/></searching></caps>"#;
+    let indexer = FakeIndexer::start(Arc::new(|target: &str| {
+        if target.contains("t=caps") {
+            return (200, vec![], GENERAL_CAPS.into());
+        }
+        if target.contains("t=search") {
+            let items = if target.contains("Alias+One") || target.contains("Alias%20One") {
+                vec![item("Alias.One.2020.1080p.WEB-DL-GRP", 1)]
+            } else if target.contains("Alias+Two") || target.contains("Alias%20Two") {
+                vec![item("Alias.Two.2020.2160p.WEB-DL-GRP", 2)]
+            } else if target.contains("Test+Movie") || target.contains("Test%20Movie") {
+                vec![item("Test.Movie.2020.720p.WEB-DL-GRP", 3)]
+            } else {
+                Vec::new()
+            };
+            return (200, vec![], page(&items, items.len()));
+        }
+        (200, vec![], page(&[], 0))
+    }));
+    let runtime = runtime();
+    let service = service(
+        Arc::new(AtomicI64::new(1_700_000_000_000)),
+        runtime.handle().clone(),
+    );
+    let config = config(vec![indexer.indexer()]);
+    let mut updates = Vec::new();
+    runtime.block_on(async {
+        service
+            .search(&config, &params(), &mut |update| updates.push(update))
+            .await;
+    });
+    let last = updates
+        .iter()
+        .rev()
+        .find_map(|update| update.group.as_ref())
+        .unwrap();
+    let titles: Vec<&str> = last
+        .streams
+        .iter()
+        .filter_map(|stream| stream.title.as_deref())
+        .collect();
+    assert_eq!(titles.len(), 3, "titles: {titles:?}");
+    assert!(titles.contains(&"Test.Movie.2020.720p.WEB-DL-GRP"));
+    assert!(titles.contains(&"Alias.One.2020.1080p.WEB-DL-GRP"));
+    assert!(titles.contains(&"Alias.Two.2020.2160p.WEB-DL-GRP"));
 }

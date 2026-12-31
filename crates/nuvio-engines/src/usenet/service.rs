@@ -1,7 +1,7 @@
 //! `BuiltInUsenetService.kt`: the built-in search across the enabled indexers, its results as
 //! streams, and how listed releases are labelled by their outcomes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -58,6 +58,8 @@ pub const COMPLETE_RESULTS_WAIT: Duration = Duration::from_millis(5_000);
 const BLURAY_COLOR: &str = "#0B5ED7";
 /// Above a UHD disc's peak: such a bitrate comes from a runtime that is not this release's.
 const MAX_LISTED_MBPS: f64 = 150.0;
+/// How many title searches of one indexer may run at once.
+const MAX_TITLE_SEARCHES: usize = 6;
 const BINGE_PREFIX: &str = "Built-in Usenet";
 const SIBLING_FAILED_COLOR: &str = "#FD7E14";
 const SIBLING_PLAYED_COLOR: &str = "#0AA2C0";
@@ -633,46 +635,75 @@ impl BuiltInUsenetService {
             );
         }
         drop(push_attempt);
-        for attempt in &attempts {
-            // Try both routes for this title before moving to another spelling: doing every
-            // movie/tvsearch first made foreign titles wait through all aliases on indexers that
-            // only answer a general search.
-            let attempt_url = match protocol::search_url(indexer, attempt, caps, 0, false) {
-                Ok(Some(attempt_url)) => Some(attempt_url),
-                Err(_) => None,
-                Ok(None) => None,
-            };
-            if attempt_url.filter(|attempt_url| *attempt_url != url).is_some() {
-                let found = match self.client.search(indexer, attempt, caps, results).await {
-                    Ok(found) => match check {
-                        Some(check) => check(found),
-                        None => found,
-                    },
-                    Err(error @ NewznabError::Cooldown(_)) => return Err(error),
-                    // The first search succeeded; a failed later attempt only means nothing more was found.
-                    Err(_) => Vec::new(),
-                };
-                if !found.is_empty() {
-                    return Ok(Some(found));
+        let original_url = url.clone();
+        let found: Vec<(Vec<UsenetRelease>, Option<NewznabError>)> = futures::stream::iter(attempts)
+            .map(move |attempt| {
+                let original_url = original_url.clone();
+                async move {
+                    let mut local: Vec<UsenetRelease> = Vec::new();
+                    let attempt_url = match protocol::search_url(indexer, &attempt, caps, 0, false) {
+                        Ok(Some(attempt_url)) => Some(attempt_url),
+                        _ => None,
+                    };
+                    if attempt_url
+                        .filter(|attempt_url| *attempt_url != original_url)
+                        .is_some()
+                    {
+                        match self.client.search(indexer, &attempt, caps, results).await {
+                            Ok(found) => {
+                                local.extend(match check {
+                                    Some(check) => check(found),
+                                    None => found,
+                                });
+                            }
+                            Err(error @ NewznabError::Cooldown(_)) => {
+                                return (local, Some(error));
+                            }
+                            // The first search succeeded; a failed later attempt only means nothing more was found.
+                            Err(_) => {}
+                        }
+                    }
+                    if matches!(
+                        protocol::search_url_general(indexer, &attempt, caps, 0),
+                        Ok(Some(_))
+                    ) {
+                        match self.client.search_general(indexer, &attempt, caps, results).await {
+                            Ok(found) => {
+                                local.extend(match check {
+                                    Some(check) => check(found),
+                                    None => found,
+                                });
+                            }
+                            Err(error @ NewznabError::Cooldown(_)) => {
+                                return (local, Some(error));
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    (local, None)
+                }
+            })
+            .buffer_unordered(MAX_TITLE_SEARCHES)
+            .collect()
+            .await;
+        let mut unique: Vec<UsenetRelease> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut cooldown: Option<NewznabError> = None;
+        for (releases, error) in found {
+            if cooldown.is_none() {
+                cooldown = error;
+            }
+            for release in releases {
+                if seen.insert(release.nzb_url.clone()) {
+                    unique.push(release);
                 }
             }
-            if !matches!(
-                protocol::search_url_general(indexer, attempt, caps, 0),
-                Ok(Some(_))
-            ) {
-                continue;
-            }
-            let found = match self.client.search_general(indexer, attempt, caps, results).await {
-                Ok(found) => match check {
-                    Some(check) => check(found),
-                    None => found,
-                },
-                Err(error @ NewznabError::Cooldown(_)) => return Err(error),
-                Err(_) => continue,
-            };
-            if !found.is_empty() {
-                return Ok(Some(found));
-            }
+        }
+        if let Some(error) = cooldown {
+            return Err(error);
+        }
+        if !unique.is_empty() {
+            return Ok(Some(unique));
         }
         Ok(None)
     }
