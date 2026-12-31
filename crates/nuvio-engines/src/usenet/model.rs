@@ -368,7 +368,7 @@ impl Default for UsenetConfiguration {
             prewarm_on_launch: false,
             fast_mkv_startup: true,
             fast_nzb_fetch: true,
-            prefetch_results: false,
+            prefetch_results: true,
             cache_nzb: true,
             allow_private_network: false,
             hole_filling: false,

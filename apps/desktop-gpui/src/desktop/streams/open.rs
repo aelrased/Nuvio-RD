@@ -168,12 +168,20 @@ impl Player {
                         let a = v.app();
                         a.native_settings.stream_appearance = appearance;
                         a.show_streams(&state, window);
+                        let addon_row = state
+                            .groups
+                            .iter()
+                            .flat_map(|group| group.streams.iter())
+                            .find(|row| services::usenet::Access::is_addon_usenet(row))
+                            .map(|row| StreamItem::clone(row));
                         if idle
                             && !a.opens_something()
-                            && streams::usenet_answered(&state)
+                            && (streams::usenet_answered(&state) || addon_row.is_some())
                             && let Some((data, meta, video)) = ahead.take()
                         {
-                            rt().spawn(async move { streams::open_ahead(data, meta, video).await });
+                            rt().spawn(async move {
+                                streams::open_ahead(data, meta, video, addon_row).await
+                            });
                         }
                         cx.notify();
                         true

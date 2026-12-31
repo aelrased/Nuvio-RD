@@ -260,7 +260,9 @@ impl Access {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     pub fn can_play(&self, row: &StreamItem) -> bool {
-        self.engine.is_some() && Self::is_private_row(row) && self.entries().iter().any(|e| e.is(row))
+        self.engine.is_some()
+            && ((Self::is_private_row(row) && self.entries().iter().any(|e| e.is(row)))
+                || Self::is_addon_usenet(row))
     }
     pub fn is_private_row(row: &StreamItem) -> bool {
         row.addon_id == BUILT_IN_USENET_GROUP_ID
@@ -268,6 +270,11 @@ impl Access {
                 .stream_type
                 .as_deref()
                 .is_some_and(|v| v.starts_with(SOURCE_PREFIX))
+    }
+    /// An add-on's own Usenet stream: its `nzbUrl` (and usually its NNTP servers) point at the
+    /// add-on's release, and the built-in Usenet engine fetches its articles for the player.
+    pub fn is_addon_usenet(row: &StreamItem) -> bool {
+        row.is_usenet() && row.addon_id != BUILT_IN_USENET_GROUP_ID && row.easynews.is_none()
     }
     fn publish(
         &self,
@@ -504,6 +511,49 @@ impl Data {
         Ok(lease)
     }
 
+    /// Opens an add-on's Usenet stream in the built-in engine. The add-on supplies its NZB and,
+    /// normally, its NNTP servers; when it leaves the servers out, the profile's enabled
+    /// providers are used instead.
+    pub async fn prepare_addon_usenet(
+        &self,
+        row: &StreamItem,
+        season: Option<i32>,
+        episode: Option<i32>,
+    ) -> Result<Lease> {
+        let access = &self.engines.usenet;
+        if !access.installed() {
+            return Err("The Usenet engine is not installed.".into());
+        }
+        let mut release = row.clone();
+        if release.nzb_servers.is_empty() {
+            if let Some(config) = sources(self)?.filter(|config| config.ready() && config.first_use_accepted)
+            {
+                release.nzb_servers = config.servers();
+            }
+        }
+        if release.nzb_servers.is_empty() {
+            return Err(
+                "This Usenet source has no provider servers. Add a Usenet server in Settings → Usenet."
+                    .into(),
+            );
+        }
+        let usenet = self.tracking().usenet();
+        let opened = usenet
+            .open_release(release, (season, episode))
+            .await
+            .map_err(|failure| failure_text(&failure))?;
+        let lease = Lease {
+            url: opened.prepared.url.unwrap_or_default(),
+            kept: None,
+        };
+        if !engine_urls::is_session(&lease.url)
+            || !nuvio_core::media_source::is_allowed_player_source(&lease.url)
+        {
+            return Err("The Usenet engine did not provide a valid local playback route.".into());
+        }
+        Ok(lease)
+    }
+
     /// Prepares a built-in Easynews row: its NZB comes from Easynews' POST-only endpoint through
     /// the local relay, and the Easynews account's own NNTP server fetches the articles.
     pub async fn prepare_easynews(
@@ -621,6 +671,20 @@ impl Data {
             self.tracking().usenet().open_ahead(screen, shown, numbers).await;
         }
     }
+    /// Opens the first add-on Usenet result ahead, so selecting it reuses the open engine session.
+    pub(crate) async fn open_addon_usenet_ahead(
+        &self,
+        screen: &str,
+        row: StreamItem,
+        numbers: (Option<i32>, Option<i32>),
+    ) {
+        if self.engines.usenet.installed() {
+            self.tracking()
+                .usenet()
+                .open_ahead(screen, vec![row], numbers)
+                .await;
+        }
+    }
     pub(crate) async fn forget_usenet_ahead(&self, screen: &str) {
         self.tracking().usenet().forget_ahead(screen).await;
     }
@@ -683,6 +747,28 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn addon_nzb_rows_are_played_with_the_usenet_engine() {
+        let row = StreamItem {
+            addon_id: "addon:aradeb:https://aradeb.invalid/manifest.json".into(),
+            nzb_url: Some("https://aradeb.invalid/nzb/v1.fixture".into()),
+            nzb_servers: vec!["nntps://user:pass@news.invalid:563/20".into()],
+            ..Default::default()
+        };
+        assert!(Access::is_addon_usenet(&row));
+        assert!(!Access::is_private_row(&row));
+        let access = Access {
+            engine: Some(PathBuf::from("/engine-fixture")),
+            ..Default::default()
+        };
+        assert!(access.can_play(&row));
+        let mut direct = row.clone();
+        direct.url = Some("https://cdn.invalid/video.mkv".into());
+        assert!(!Access::is_addon_usenet(&direct));
+        let mut easynews = row;
+        easynews.easynews = Some(Default::default());
+        assert!(!Access::is_addon_usenet(&easynews));
+    }
     #[test]
     fn only_a_display_token_from_this_search_can_recover_private_credentials() {
         let access = Access {
@@ -804,10 +890,7 @@ mod tests {
             ..Default::default()
         };
         let target = data.usenet_stream_target(&title, &title.id).unwrap();
-        let rows = data
-            .search_usenet(&title, &target, &mut |_| ())
-            .await
-            .unwrap();
+        let rows = data.search_usenet(&title, &target, &mut |_| ()).await.unwrap();
         assert_eq!(rows.len(), 1, "expected one parsed Newznab release");
         let row = &rows[0];
         assert!(!format!("{row:?}").contains("generated-fixture-only"));

@@ -96,8 +96,7 @@ impl EngineAccess {
                 && (self.can_torrent(row)
                     || self.usenet.can_play(row)
                     || self.servers.can_play(row)
-                    || (self.usenet.installed()
-                        && nuvio_engines::usenet::easynews::is_easynews_row(row)))
+                    || (self.usenet.installed() && nuvio_engines::usenet::easynews::is_easynews_row(row)))
     }
 }
 
@@ -172,6 +171,19 @@ impl Data {
         }
         if nuvio_engines::usenet::easynews::is_easynews_row(row) {
             let mut lease = self.prepare_easynews(row, season, episode).await?;
+            let link = lease.kept.take();
+            return Ok(Prepared {
+                url: lease.url.clone(),
+                file: None,
+                headers: vec![],
+                torrent: None,
+                usenet: Some(lease),
+                server: None,
+                link,
+            });
+        }
+        if super::usenet::Access::is_addon_usenet(row) {
+            let mut lease = self.prepare_addon_usenet(row, season, episode).await?;
             let link = lease.kept.take();
             return Ok(Prepared {
                 url: lease.url.clone(),

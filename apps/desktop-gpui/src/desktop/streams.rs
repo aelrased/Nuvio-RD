@@ -199,7 +199,9 @@ impl Opening {
     pub(super) fn of(row: &StreamItem, data: &Data) -> Option<Self> {
         if services::network_source(row).is_some() {
             None
-        } else if services::usenet::Access::is_private_row(row) {
+        } else if services::usenet::Access::is_private_row(row)
+            || services::usenet::Access::is_addon_usenet(row)
+        {
             Some(Self::Usenet)
         } else if data.asks_debrid(row) {
             Some(Self::Debrid)
@@ -1732,10 +1734,14 @@ fn usenet_answered(state: &State) -> bool {
     let usenet = state.groups.iter().find(usenet);
     usenet.is_some_and(|group| !group.loading && !group.streams.is_empty())
 }
-async fn open_ahead(data: Data, meta: Arc<MetaDetails>, video: String) {
+async fn open_ahead(data: Data, meta: Arc<MetaDetails>, video: String, addon_row: Option<StreamItem>) {
     let episode = meta.videos.iter().find(|episode| episode.id == video);
     let numbers = (episode.and_then(|e| e.season), episode.and_then(|e| e.episode));
-    data.open_usenet_ahead(AHEAD, &meta.id, &video, numbers).await;
+    if let Some(row) = addon_row {
+        data.open_addon_usenet_ahead(AHEAD, row, numbers).await;
+    } else {
+        data.open_usenet_ahead(AHEAD, &meta.id, &video, numbers).await;
+    }
 }
 
 impl Player {
