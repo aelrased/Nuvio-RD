@@ -9,9 +9,9 @@ on:
         default: both
         required: true
       arch:
-        description: Apple Silicon
+        description: Architecture (arm64 Apple Silicon, x86_64 Intel, or both separately)
         type: choice
-        options: [arm64]
+        options: [arm64, x86_64, both]
         default: arm64
         required: true
       verify:
