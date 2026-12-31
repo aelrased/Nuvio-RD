@@ -177,7 +177,7 @@ pub(super) fn blurred(a: &Desktop, base: u32, pictures: &[(&String, f32)]) -> Di
     let mut layer = div().absolute().inset_0().bg(gpui::rgb(base));
     if let Some(cache) = a.data.as_ref().and_then(|d| d.images.as_ref()) {
         for (url, alpha) in pictures {
-            let picture = a.artwork.spoiler_panel(cache.clone(), (*url).clone(), 384, 0.);
+            let picture = a.artwork.cinematic_backdrop(cache.clone(), (*url).clone());
             let picture = div().absolute().inset_0().child(picture.size_full());
             layer = layer.child(picture.opacity(*alpha));
         }

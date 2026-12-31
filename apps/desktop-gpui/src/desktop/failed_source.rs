@@ -22,8 +22,6 @@ pub(crate) struct Trouble {
     looking: Option<u64>,
     /// The video whose link was asked for again. That is done once, until something plays.
     asked_again: Option<String>,
-    /// The media server candidate row that has already fallen back from direct play to transcoding.
-    pub(super) asked_transcode: Option<String>,
     /// Said in the place of the player's own words.
     said: Option<String>,
     /// The source did not start within these seconds, and there is no other. A picture that comes
@@ -69,30 +67,39 @@ impl Player {
         let (meta, video) = (meta.clone(), video.to_owned());
         let at = self.broke_at();
         let a = self.app();
-        let (Some(data), Some(row), Some(server)) = (
-            a.data.clone(),
-            a.stream_page.playing.clone(),
-            a.active.as_ref().and_then(|active| active.server.as_ref()),
-        ) else {
+        let Some(server) = a.active.as_ref().and_then(|active| active.server.as_ref()) else {
             return false;
         };
-        if !services::media_servers::Access::recognizes(&row)
-            || !server.can_fallback_to_transcode()
-            || row.stream_type.as_deref() == a.trouble.asked_transcode.as_deref()
-            || !data.request_server_transcode(&row)
-        {
+        let Some(row) = a
+            .stream_page
+            .playing
+            .clone()
+            .filter(services::media_servers::Access::recognizes)
+        else {
+            return false;
+        };
+        if !server.can_transcode {
             return false;
         }
-        a.trouble.asked_transcode = row.stream_type.clone();
         if self.put_first(&row) {
-            self.attempt_auto_stream(None, cx);
+            self.start_auto_stream(None, true, cx);
         } else {
             let active = self.app().active.take();
             self.end_playback(cx);
             if let Some(active) = active {
                 self.app().let_go(active);
             }
-            self.play_row_at(meta, video, row, at, cx);
+            self.play_row_internal(
+                meta,
+                video,
+                row,
+                (at, true),
+                streams::Attempt {
+                    automatic: false,
+                    transcode: true,
+                },
+                cx,
+            );
         }
         true
     }

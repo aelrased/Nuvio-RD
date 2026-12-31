@@ -265,7 +265,7 @@ async fn torrents_the_debrid_account_holds_are_shown_and_play_from_its_link() {
         .unwrap();
     assert!(data.can_play(&torrent));
     let prepared = data
-        .prepare_playback(&torrent, &meta.id, &meta.id, None, None)
+        .prepare_playback(&torrent, &meta.id, &meta.id, None, None, false)
         .await
         .unwrap();
     assert_eq!(prepared.url, "https://cdn.example.invalid/movie.mkv");

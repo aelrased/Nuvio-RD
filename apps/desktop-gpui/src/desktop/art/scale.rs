@@ -1,6 +1,9 @@
 //! Makes pictures smaller and larger without steps in their lines. `thumbnail` of `image` takes the
 //! nearest pixel when it makes one larger, by up to twice, and a title's logo has 500.
-use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image};
+use fast_image_resize::{
+    FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
+    images::{Image, ImageRef},
+};
 use image::{DynamicImage, RgbImage, RgbaImage};
 
 /// The size of a picture that fits in `room`, whatever its own size is.
@@ -36,6 +39,24 @@ pub(super) fn scaled(picture: DynamicImage, to: (u32, u32)) -> Option<RgbaImage>
         return RgbaImage::from_raw(to.0, to.1, made.into_vec());
     }
     RgbImage::from_raw(to.0, to.1, made.into_vec()).map(|made| DynamicImage::from(made).into_rgba8())
+}
+
+/// Fast bilinear downscale of an RGBA image without cloning the source buffer.
+pub(super) fn bilinear_rgba(picture: &RgbaImage, (width, height): (u32, u32)) -> Option<RgbaImage> {
+    if picture.dimensions() == (width, height) {
+        return Some(picture.clone());
+    }
+    let src = ImageRef::new(
+        picture.width(),
+        picture.height(),
+        picture.as_raw(),
+        PixelType::U8x4,
+    )
+    .ok()?;
+    let mut dst = Image::new(width, height, PixelType::U8x4);
+    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
+    Resizer::new().resize(&src, &mut dst, &options).ok()?;
+    RgbaImage::from_raw(width, height, dst.into_vec())
 }
 
 #[cfg(test)]

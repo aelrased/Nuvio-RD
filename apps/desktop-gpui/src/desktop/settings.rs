@@ -1982,7 +1982,7 @@ pub(super) mod fixture {
             draw(&mut app, win);
             let cinematic = shot(&mut app, win, "home-backdrop-cinematic-native.png");
             let blurred = update(&mut app, win, |v, _| {
-                v.app().artwork.has_blurred_variant(&background, 384)
+                v.app().artwork.has_cinematic_backdrop(&background)
             });
             let changed = (800..850).step_by(4).any(|y| {
                 (950..1090)

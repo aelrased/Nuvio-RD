@@ -415,6 +415,9 @@ impl CosmicTextSystemState {
             let allowed_bad_font_names = [
                 "SegoeFluentIcons", // NOTE: Segoe fluent icons postscript name is inconsistent
                 "Segoe Fluent Icons",
+                // Nuvio: stream labels request this face only for emoji runs. Like the
+                // icon font it has no 'm', and is never the UI's base font.
+                "NotoColorEmoji",
             ];
 
             // This only decides whether a face can be a primary font. The

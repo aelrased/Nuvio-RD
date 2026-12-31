@@ -285,7 +285,7 @@ impl Host {
                 data.performance.disk_bytes(),
             )
             .and_then(|cache| cache.with_local_target_guard(guard))
-            .map(|cache| cache.with_request_resolver(resolver))
+            .and_then(|cache| cache.with_request_resolver(resolver))
             .map_err(err)?,
         );
         Ok(data)

@@ -1115,12 +1115,15 @@ mod tests {
             assert_eq!(handshake["v"], 1);
             assert_eq!(handshake["client_id"], "client-1");
         }
-        let activity = DiscordActivity {
-            activity_type: 3,
-            name: Some("Series".into()),
-            details: Some("Series".into()),
-            ..Default::default()
-        };
+        let activity = PresenceSnapshot::Player {
+            title: "Series".into(),
+            episode_label: Some("S1E2".into()),
+            poster_url: Some("https://img.example/series.jpg".into()),
+            is_playing: true,
+            position_ms: 10_000,
+            duration_ms: 60_000,
+        }
+        .to_discord_activity(100_000);
         assert_eq!(client.publish_activity(&activity), SetActivityResult::Applied);
         {
             let frames = decode_frames(&state.lock().unwrap().writes);
@@ -1129,9 +1132,18 @@ mod tests {
             assert_eq!(first["cmd"], "SET_ACTIVITY");
             assert_eq!(first["args"]["pid"], std::process::id());
             assert_eq!(first["args"]["activity"]["name"], "Series");
+            assert_eq!(
+                first["args"]["activity"]["assets"]["large_image"],
+                "https://img.example/series.jpg"
+            );
             let retry: serde_json::Value = serde_json::from_str(&frames[2].1).unwrap();
             assert_eq!(retry["cmd"], "SET_ACTIVITY");
             assert_eq!(retry["args"]["activity"]["details"], "Series");
+            assert_eq!(retry["args"]["activity"]["state"], "S1, E2");
+            assert_eq!(
+                retry["args"]["activity"]["timestamps"],
+                serde_json::json!({"start": 90, "end": 150})
+            );
             assert!(retry["args"]["activity"].get("name").is_none());
             assert!(retry["args"]["activity"].get("assets").is_none());
             assert_ne!(first["nonce"], retry["nonce"]);
@@ -1166,7 +1178,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_manager_sends_generic_then_null_and_never_opens_idle_transport() {
+    fn explicit_manager_sends_playback_then_null_and_never_opens_idle_transport() {
         let wire = Arc::new(Mutex::new(AutoPipeState::default()));
         let factory_state = wire.clone();
         let manager = DiscordPresenceManager::with_client(true, true, move || auto_client(factory_state));
@@ -1174,11 +1186,15 @@ mod tests {
             tab: AppScreenTab::Home,
         }));
         assert!(wire.lock().unwrap().writes.is_empty());
-        let next = DiscordActivity {
-            activity_type: WATCHING_ACTIVITY_TYPE,
-            details: Some("Watching a movie".into()),
-            ..Default::default()
-        };
+        let next = PresenceSnapshot::Player {
+            title: "Dune".into(),
+            episode_label: None,
+            poster_url: Some("https://img.example/movie.jpg".into()),
+            is_playing: true,
+            position_ms: 10_000,
+            duration_ms: 60_000,
+        }
+        .to_discord_activity(100_000);
         manager.publish_explicit(Some(next));
         let wait_for = |expected| {
             let until = Instant::now() + Duration::from_secs(2);
@@ -1202,7 +1218,14 @@ mod tests {
         assert_eq!(read_frame(&mut reader).unwrap().0, OPCODE_HANDSHAKE);
         let parse = |raw: String| serde_json::from_str::<serde_json::Value>(&raw).unwrap();
         let publish = parse(read_frame(&mut reader).unwrap().1);
-        assert_eq!(publish["args"]["activity"]["details"], "Watching a movie");
+        assert_eq!(
+            publish["args"]["activity"],
+            serde_json::json!({
+                "type": 3, "name": "Dune", "details": "Dune",
+                "timestamps": { "start": 90, "end": 150 },
+                "assets": { "large_image": "https://img.example/movie.jpg", "large_text": "Dune" }
+            })
+        );
         let clear = parse(read_frame(&mut reader).unwrap().1);
         assert!(clear["args"]["activity"].is_null());
         assert!(reader.reads.is_empty());

@@ -76,12 +76,23 @@ fn direct_capabilities() -> ServerPlayerCapabilities {
 }
 
 fn serve_http(responses: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    serve_typed_http(
+        responses
+            .into_iter()
+            .map(|(status, body)| (status, "application/json", body))
+            .collect(),
+    )
+}
+
+fn serve_typed_http(
+    responses: Vec<(u16, &'static str, String)>,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let handle = std::thread::spawn(move || {
         let mut seen = Vec::new();
-        for (status, body) in responses {
+        for (status, content_type, body) in responses {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = Vec::new();
             let mut tmp = [0u8; 4096];
@@ -109,7 +120,7 @@ fn serve_http(responses: Vec<(u16, String)>) -> (String, std::thread::JoinHandle
             }
             seen.push(String::from_utf8_lossy(&buf).into_owned());
             let response = format!(
-                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(response.as_bytes()).unwrap();
@@ -394,6 +405,110 @@ async fn emby_streams_through_api_root() {
         format!("{base}/emby/Videos/item1/ms1/Subtitles/3/Stream.srt?api_key=secret")
     );
     server.join().unwrap();
+}
+
+#[test]
+fn emby_keeps_sidecar_delivery_urls_on_the_selected_server() {
+    let emby = provider::<true>();
+    let session = session("emby", "https://media.example.com/proxy");
+    let request = playback_request("item1", Some("ms1"), direct_capabilities());
+    let info = serde_json::from_str(
+        r#"{"MediaSources": [{"Id":"ms1", "SupportsDirectPlay":true, "MediaStreams":[
+            {"Type":"Subtitle", "IsExternal":true, "Language":"spa", "DisplayTitle":"Spanish (SRT)",
+             "DeliveryUrl":"emby/Videos/item1/ms1/Subtitles/3/Stream.srt?version=2"},
+            {"Type":"Subtitle", "IsExternal":true, "DeliveryMethod":"External",
+             "DeliveryUrl":"https://media.example.com/proxy/emby/sub.srt?ApiKey=existing"},
+            {"Type":"Subtitle", "DeliveryMethod":"External", "DeliveryUrl":"https://other.example/sub.srt"},
+            {"Type":"Subtitle", "IsExternal":true, "Index":5, "DeliveryMethod":"Encode", "DeliveryUrl":"/burn"},
+            {"Type":"Subtitle", "DeliveryMethod":"Embed", "DeliveryUrl":"/embedded"},
+            {"Type":"Audio", "IsExternal":true, "DeliveryUrl":"/audio"}
+        ]}]}"#,
+    )
+    .unwrap();
+    let playback = emby.playback_session(&session, &request, info, "d1").unwrap();
+    assert_eq!(playback.subtitles.len(), 2);
+    let spanish = &playback.subtitles[0];
+    assert_eq!(spanish.language, "spa");
+    assert_eq!(spanish.name.as_deref(), Some("Spanish (SRT)"));
+    assert_eq!(
+        spanish.url,
+        "https://media.example.com/proxy/emby/Videos/item1/ms1/Subtitles/3/Stream.srt?version=2&api_key=secret"
+    );
+    assert_eq!(
+        playback.subtitles[1].url,
+        "https://media.example.com/proxy/emby/sub.srt?ApiKey=existing"
+    );
+    assert_eq!(playback.burn_in_subtitles.len(), 1);
+}
+
+#[test]
+fn emby_only_builds_subtitle_urls_for_indexed_external_text_tracks() {
+    let emby = provider::<true>();
+    let session = session("emby", "https://media.example.com/proxy");
+    let request = playback_request("item/1", Some("source 2"), direct_capabilities());
+    let info = serde_json::from_str(
+        r#"{"MediaSources": [{"Id":"source 2", "TranscodingUrl":"/videos/1/master.m3u8", "MediaStreams":[
+            {"Type":"Subtitle", "Index":0, "IsExternal":true, "Codec":"SRT", "DeliveryUrl":" "},
+            {"Type":"Subtitle", "Index":3, "DeliveryMethod":"External", "IsTextSubtitleStream":true},
+            {"Type":"Subtitle", "Index":4, "Codec":"srt", "DeliveryMethod":"Embed"},
+            {"Type":"Subtitle", "Index":5, "IsExternal":true, "Codec":"pgssub"},
+            {"Type":"Subtitle", "Index":6, "IsExternal":true, "Codec":"srt", "DeliveryMethod":"Encode"},
+            {"Type":"Subtitle", "Index":7, "IsExternal":true, "Codec":"srt", "IsTextSubtitleStream":false},
+            {"Type":"Subtitle", "IsExternal":true, "Codec":"srt"},
+            {"Type":"Subtitle", "Index":-1, "IsExternal":true, "Codec":"srt"}
+        ]}]}"#,
+    )
+    .unwrap();
+    let playback = emby.playback_session(&session, &request, info, "d1").unwrap();
+    assert_eq!(playback.subtitles.len(), 2);
+    for (sub, index) in playback.subtitles.iter().zip([0, 3]) {
+        assert_eq!(
+            sub.url,
+            format!(
+                "https://media.example.com/proxy/emby/Videos/item%2F1/source%202/Subtitles/{index}/Stream.srt?api_key=secret"
+            )
+        );
+    }
+    assert_eq!(playback.burn_in_subtitles.len(), 1);
+}
+
+#[tokio::test]
+async fn emby_relays_a_sidecar_without_delivery_metadata_from_the_selected_source() {
+    let info = r#"{"MediaSources": [
+        {"Id":"other", "SupportsDirectPlay":true},
+        {"Id":"ms1", "SupportsDirectPlay":true, "MediaStreams":[
+            {"Type":"Subtitle", "Index":2, "Language":"eng", "Codec":"subrip", "IsExternal":false},
+            {"Type":"Subtitle", "Index":3, "Language":"eng", "Codec":"subrip", "DeliveryMethod":"Embed"},
+            {"Type":"Subtitle", "Index":7, "Language":"spa", "Codec":"subrip", "IsExternal":true,
+             "DisplayTitle":"Spanish (SRT)", "Path":"/private/episode.es.srt"}
+        ]}
+    ]}"#;
+    let srt = "1\n00:00:01,000 --> 00:00:03,000\nHola\n";
+    let (base, server) = serve_typed_http(vec![
+        (200, "application/json", info.into()),
+        (200, "application/x-subrip", srt.into()),
+    ]);
+    let playback = provider::<true>()
+        .prepare_playback(
+            &session("emby", &base),
+            playback_request("episode", Some("ms1"), direct_capabilities()),
+        )
+        .await
+        .unwrap();
+    let lease = crate::servers::relay::open(&base, &playback).await.unwrap();
+    assert_eq!(lease.subtitles().len(), 1);
+    let sub = &lease.subtitles()[0];
+    assert_eq!(sub.language, "spa");
+    assert_eq!(sub.name.as_deref(), Some("Spanish (SRT)"));
+    assert!(sub.headers.is_none());
+    assert!(!sub.url.contains("secret"));
+    let response = reqwest::get(&sub.url).await.unwrap();
+    assert_eq!(response.text().await.unwrap(), srt);
+    let requests = server.join().unwrap();
+    assert_eq!(
+        request_line(&requests[1]),
+        "GET /emby/Videos/episode/ms1/Subtitles/7/Stream.srt?api_key=secret HTTP/1.1"
+    );
 }
 
 #[test]

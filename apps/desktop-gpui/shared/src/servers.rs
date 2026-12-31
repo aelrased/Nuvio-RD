@@ -281,16 +281,6 @@ pub(crate) fn api_http() -> nuvio_net::HttpClient {
         .clone()
 }
 
-fn built_in_device_id(api: &ApiState, provider_id: &str) -> Option<String> {
-    match provider_id {
-        nuvio_engines::servers::JELLYFIN_ID | nuvio_engines::servers::EMBY_ID => {
-            Some(media_browser_device_id(api))
-        }
-        nuvio_engines::servers::PLEX_ID | nuvio_engines::servers::SILO_ID => Some(device_id(api)),
-        _ => None,
-    }
-}
-
 fn build_provider(provider_id: &str, device_id: String) -> Option<Arc<dyn ServerProvider>> {
     match provider_id {
         nuvio_engines::servers::JELLYFIN_ID => Some(Arc::new(
@@ -313,20 +303,19 @@ fn build_provider(provider_id: &str, device_id: String) -> Option<Arc<dyn Server
 
 fn built_in_provider(api: &ApiState, provider_id: &str) -> Option<Arc<dyn ServerProvider>> {
     ensure_loaded(api);
-    let device_id = built_in_device_id(api, provider_id)?;
-    let key = (provider_id.to_owned(), device_id.clone());
-    if let Some(cached) = runtime()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .built_ins
-        .get(&key)
-        .cloned()
-    {
-        return Some(cached);
-    }
-    let created = build_provider(provider_id, device_id)?;
+    let device = match provider_id {
+        nuvio_engines::servers::JELLYFIN_ID | nuvio_engines::servers::EMBY_ID => media_browser_device_id(api),
+        nuvio_engines::servers::PLEX_ID | nuvio_engines::servers::SILO_ID => device_id(api),
+        _ => return None,
+    };
     let mut guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
-    Some(guard.built_ins.entry(key).or_insert_with(|| created).clone())
+    let key = (provider_id.to_owned(), device);
+    if let Some(provider) = guard.built_ins.get(&key) {
+        return Some(provider.clone());
+    }
+    let provider = build_provider(provider_id, key.1.clone())?;
+    guard.built_ins.insert(key, provider.clone());
+    Some(provider)
 }
 
 /// `ServerProviders.forId`: test providers registered in the runtime shadow the built-ins.
@@ -482,7 +471,6 @@ where
 }
 
 /// `ServerRepository.callForPlayback`: keeps using the session the player started with.
-#[allow(dead_code)] // consumed by the playback integration slice
 pub(crate) async fn call_for_playback<T, F, Fut>(
     api: &ApiState,
     started: &ServerSession,

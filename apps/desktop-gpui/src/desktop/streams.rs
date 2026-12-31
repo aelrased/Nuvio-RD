@@ -19,8 +19,16 @@ mod text;
 
 pub(super) use actions::{Consent, overlay};
 pub(super) use badges::{
-    color as badge_color, image as badge_image, playing as playing_badges, row as badge_row,
+    BadgeSize, color as badge_color, image_or_name as badge_image, playing as playing_badges,
+    row as badge_row,
 };
+pub(super) use text::label as stream_label;
+
+#[derive(Default)]
+pub(super) struct Attempt {
+    pub automatic: bool,
+    pub transcode: bool,
+}
 
 pub(super) type Route = status::RouteStamp<MetaDetails, nuvio_storage::Database>;
 
@@ -1100,7 +1108,14 @@ fn shared_stream(meta: &Arc<MetaDetails>, video: &str, a: &Desktop, cx: &Context
                 .child(stream_name(name))
                 .children(about.map(stream_text)),
         )
-        .child(muted(addon).flex_none().text_size(px(12.)).line_height(px(16.)))
+        .child(
+            div()
+                .text_color(rgb(0xbdbbc4))
+                .flex_none()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .child(stream_label(addon)),
+        )
         .when(playable, |card| {
             card.cursor_pointer()
                 .hover(|card| card.bg(rgba(0xffffff20)))
@@ -1270,15 +1285,20 @@ fn section_title(name: String) -> Div {
 }
 /// The name of a stream, with the lines its provider gave it.
 fn stream_name(name: String) -> Div {
-    text::text(14., 20.).font_weight(FontWeight::BOLD).child(name)
+    text::text(14., 20.)
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(0xffffff))
+        .opacity(0.92)
+        .child(stream_label(name))
 }
 /// What the provider says about it, all of it.
 fn stream_text(words: String) -> Div {
     text::text(12., 18.)
         .material_lines(12. * 1.08, 18. * 1.08)
         .down(2.)
-        .text_color(text::muted(1.))
-        .child(words)
+        .text_color(rgb(0xffffff))
+        .opacity(0.64)
+        .child(stream_label(words))
 }
 
 fn heading(group: usize, groups: &Grouping, a: &Desktop, cx: &gpui::App) -> gpui::Stateful<Div> {
@@ -1504,7 +1524,7 @@ fn result_row(
                     .text_color(text::muted(1.))
                     .max_w_full()
                     .truncate()
-                    .child(stream.addon_name.clone()),
+                    .child(stream_label(stream.addon_name.clone())),
             )
     });
     let main = div()
@@ -1707,6 +1727,48 @@ mod fixture {
                 selected(app, win)
             );
             std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    #[test]
+    #[ignore = "run tools/verify-desktop.sh with real fonts"]
+    fn real_desktop_stream_labels_keep_colour_in_bold_and_muted_text() {
+        struct Labels;
+        impl gpui::Render for Labels {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+                col()
+                    .size_full()
+                    .bg(rgb(0x252529))
+                    .p(px(12.))
+                    .gap_0()
+                    .font_family(crate::assets::ui_font_family())
+                    .child(stream_name("[AIO⚡] Example 2160p".into()))
+                    .child(stream_text("📦 8.29 GB · ⚡ 23 Mbps · 📅 597d".into()))
+            }
+        }
+        let mut app = HeadlessAppContext::with_platform(
+            gpui_platform::current_platform(true).text_system(),
+            Arc::new(crate::assets::Assets),
+            gpui_platform::current_headless_renderer,
+        );
+        app.update(|cx| crate::assets::load_fonts(cx));
+        let win = app
+            .open_window(size(px(400.), px(68.)), |_, cx| cx.new(|_| Labels))
+            .unwrap();
+        app.simulate_window_scale_factor_change(win.into(), 1.);
+        app.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        let image = app.capture_screenshot(win.into()).unwrap();
+        let scratch = PathBuf::from(std::env::var_os("NUVIO_APP_SMOKE_DIR").expect("Use verify-desktop.sh"));
+        image.save(scratch.join("stream-labels.png")).unwrap();
+        for rows in [12..32, 32..56] {
+            assert!(
+                image.enumerate_pixels().any(|(_, y, pixel)| {
+                    let [r, g, b, _] = pixel.0;
+                    rows.contains(&y) && r > 140 && g > 95 && b < 60
+                }),
+                "expected a yellow bolt in rows {rows:?}"
+            );
         }
     }
 

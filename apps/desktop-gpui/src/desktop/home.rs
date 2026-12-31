@@ -39,6 +39,8 @@ pub(super) struct Home {
     hero_details: hero_meta::Details,
     /// The last color the featured title gave the page.
     swatch: std::cell::Cell<Option<u32>>,
+    /// The last Cinematic backdrop, while the next slide's picture is loading.
+    backdrop_url: std::cell::RefCell<Option<String>>,
     /// The window is the one in use, and how tall the banner in it is.
     in_front: std::cell::Cell<bool>,
     tall: std::cell::Cell<f32>,

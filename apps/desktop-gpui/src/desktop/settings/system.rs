@@ -173,8 +173,7 @@ pub(super) fn advanced(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         let discord = Row::switch(
             "discord-rich-presence",
             say(cx, "settings_advanced_discord_rich_presence"),
-            // Less is shared than by the other apps, so their text would say too much.
-            "Show that you are watching a movie or a series on your Discord profile, without its name. Off by default.",
+            "Show the title, episode, poster and playback progress on your Discord profile. Off by default.",
             allowed,
             |on, v, cx| v.set_discord_presence(on, cx),
         );

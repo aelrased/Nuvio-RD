@@ -181,6 +181,7 @@ pub fn wordmark(cx: &App, theme: AppTheme, height: f32) -> Img {
 // reference family through the OS when present, then prefers an already installed
 // Inter face, and otherwise leaves the system UI font unchanged.
 static UI_FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+static EMOJI_FONT: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
 
 fn choose_ui_font(names: &[String]) -> &'static str {
     ["JetBrains Sans", "Inter"]
@@ -249,7 +250,17 @@ fn rating_logo(name: &str) -> Option<&'static [u8]> {
 }
 
 pub fn load_fonts(cx: &App) {
-    UI_FONT.get_or_init(|| choose_ui_font(&cx.text_system().all_font_names()));
+    let names = cx.text_system().all_font_names();
+    UI_FONT.get_or_init(|| choose_ui_font(&names));
+    EMOJI_FONT.get_or_init(|| {
+        ["Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"]
+            .into_iter()
+            .find(|family| names.iter().any(|name| name == family))
+    });
+}
+
+pub fn emoji_font_family() -> Option<&'static str> {
+    EMOJI_FONT.get().copied().flatten()
 }
 
 pub fn ui_font_family() -> &'static str {

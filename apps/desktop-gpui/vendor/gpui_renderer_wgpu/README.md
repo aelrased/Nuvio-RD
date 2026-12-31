@@ -3,6 +3,8 @@
 This is the published crate (Apache-2.0, `LICENSE-APACHE`) without its lockfile, `Cargo.toml.orig`, benchmark
 and the dependency of that. GPUI draws with it on Linux. The changes are marked with `Nuvio:`.
 
+- `src/cosmic_text_system.rs` lets the app select Noto Color Emoji explicitly for emoji in
+  stream labels. Like an icon font it has no Latin `m`.
 - `src/shared_picture.rs` is new. An image of GPUI's can stand for a picture that another graphics API drew
   into a DMA-BUF of the same card. The atlas then makes that memory a texture instead of uploading bytes.
 - `src/wgpu_atlas.rs` asks it for each new image, and `push_texture` is cut in two for that.

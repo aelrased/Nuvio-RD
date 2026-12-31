@@ -6,7 +6,7 @@ use crate::{
     locale_format::Arg,
     services::{badge_packs as packs, settings as service},
 };
-use gpui::{AnyElement, Rgba, rgba, svg};
+use gpui::{Rgba, rgba, svg};
 use nuvio_core::badges::{
     STREAM_BADGE_IMPORT_LIMIT as LIMIT, StreamBadgeFilter, StreamBadgeImport, StreamBadgeRules,
 };
@@ -519,7 +519,7 @@ fn preview_of(address: &str, a: &Desktop, cx: &Context<Player>) -> Dialog {
                 }
             };
             let title = words(14., 20.).font_weight(FontWeight::SEMIBOLD).child(title);
-            let badges = badges.into_iter().filter_map(|badge| badge_chip(badge, a));
+            let badges = badges.into_iter().map(|badge| badge_chip(badge, a));
             div()
                 .flex_none()
                 .flex()
@@ -553,12 +553,10 @@ fn preview_of(address: &str, a: &Desktop, cx: &Context<Player>) -> Dialog {
 }
 
 /// `StreamBadgeChipSize.PREVIEW`: 24 dp high, with an image of 18.
-fn badge_chip(badge: &StreamBadgeFilter, a: &Desktop) -> Option<AnyElement> {
-    use super::super::streams::badge_image;
+fn badge_chip(badge: &StreamBadgeFilter, a: &Desktop) -> Div {
     let fill: Option<Rgba> =
         streams::badge_color(&badge.tag_color).filter(|_| badge.tag_style.eq_ignore_ascii_case("filled"));
-    let image = badge_image(&badge.image_url, 18., 30.0..=104., a)?;
-    let chip = div()
+    div()
         .flex_none()
         .h(px(24.))
         .px(px(3.))
@@ -569,8 +567,12 @@ fn badge_chip(badge: &StreamBadgeFilter, a: &Desktop) -> Option<AnyElement> {
         .border_1()
         .border_color(streams::badge_color(&badge.border_color).unwrap_or(rgba(0)))
         .when_some(fill, |chip, fill| chip.bg(fill))
-        .child(image);
-    Some(chip.into_any_element())
+        .child(streams::badge_image(
+            &badge.image_url,
+            &badge.name,
+            streams::BadgeSize::Preview,
+            a,
+        ))
 }
 
 #[cfg(test)]

@@ -4796,6 +4796,7 @@ version = "0.1.14"
 dependencies = [
  "cc",
  "chrono",
+ "data-url",
  "dirs",
  "fast_image_resize",
  "futures",
@@ -4803,6 +4804,7 @@ dependencies = [
  "gpui_platform",
  "gpui_renderer_d3d11",
  "gpui_renderer_wgpu",
+ "icu_properties",
  "image",
  "libloading",
  "log",
@@ -4822,6 +4824,7 @@ dependencies = [
  "nuvio-storage",
  "nuvio-sync",
  "nuvio-trackers",
+ "percent-encoding",
  "raw-window-handle",
  "resvg",
  "rusqlite",

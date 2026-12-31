@@ -845,7 +845,9 @@ impl Player {
                     .text_size(px(ink.size(14., 16.)))
                     .line_height(px(ink.size(17.5, 22.)))
                     .font_weight(FontWeight::BOLD)
-                    .child(label.clone()),
+                    .text_color(rgb(0xffffff))
+                    .opacity(0.92)
+                    .child(streams::stream_label(label.clone())),
             )
             .when(playing, |top| {
                 top.child(
@@ -878,8 +880,9 @@ impl Player {
                         div()
                             .text_size(px(ink.size(12., 14.)))
                             .line_height(px(ink.size(17.4, 19.)))
-                            .text_color(rgba(MUTED))
-                            .child(text.clone())
+                            .text_color(rgb(0xffffff))
+                            .opacity(0.64)
+                            .child(streams::stream_label(text.clone()))
                     }),
             )
             .children(below.map(|tags| tags.mt(px(6.)).mb(px(2.))));
@@ -911,7 +914,7 @@ impl Player {
                         .truncate()
                         .whole(10., 12.)
                         .text_color(rgb(ink.muted))
-                        .child(row.addon_name.clone()),
+                        .child(streams::stream_label(row.addon_name.clone())),
                 )
         });
         let (tint, focus) = (move |share| alpha(accent, share), ink.focus);

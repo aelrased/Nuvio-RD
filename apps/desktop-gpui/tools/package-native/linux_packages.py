@@ -221,7 +221,7 @@ def deb(tools, a, stage, target):
     tools.write(stage / "DEBIAN/control", (
         f"Package: nuvio-rd\nVersion: {tree.version}\nSection: video\nPriority: optional\n"
         f"Architecture: {tree.arch}\nMaintainer: {a.maintainer}\nInstalled-Size: {(size + 1023) // 1024}\n"
-        f"Depends: {', '.join(sorted(depends))}\nRecommends: mesa-vulkan-drivers\n"
+        f"Depends: {', '.join(sorted(depends))}\nRecommends: mesa-vulkan-drivers, fonts-noto-color-emoji\n"
         "Description: Nuvio RD native desktop frontend\n"
         " Browse your library and play media with the native Rust desktop client.\n"
     ))
@@ -262,7 +262,7 @@ def rpm(tools, a, stage, target):
         "%global _binary_payload w7.xzdio\n"
         f"Name: nuvio-rd\nVersion: {version}\nRelease: 1\nSummary: Browse and play media\n"
         f"License: GPL-3.0-only\nURL: https://github.com/haaihond/NuvioDesktop-rs\nPackager: {a.maintainer}\n"
-        f"AutoReqProv: no\n{requires}Recommends: mesa-vulkan-drivers\n"
+        f"AutoReqProv: no\n{requires}Recommends: mesa-vulkan-drivers, font(notocoloremoji)\n"
         "\n%description\nBrowse your library and play media with the native Rust desktop client.\n"
         "\n%install\nmkdir -p %{buildroot}\ncp -a %{nuvio_tree}/. %{buildroot}/\n"
         "\n%files\n%defattr(-,root,root,-)\n"

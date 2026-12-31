@@ -813,7 +813,7 @@ mod tests {
         assert!(!format!("{row:?}").contains("generated-fixture-only"));
         assert!(row.nzb_url.is_none() && row.nzb_servers.is_empty());
         let prepared = data
-            .prepare_playback(row, &title.id, &title.id, None, None)
+            .prepare_playback(row, &title.id, &title.id, None, None, false)
             .await
             .unwrap();
         assert!(prepared.torrent.is_none() && prepared.usenet.is_some() && prepared.headers.is_empty());

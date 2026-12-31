@@ -213,13 +213,15 @@ impl Player {
                     .gap(px(8.))
                     .max_w(px(760.))
                     .mt(px(4.))
-                    .text_color(rgba(0xffffffb3))
-                    .child(line(meta_size, 1.25).min_w_0().child(name))
+                    // GPUI paints colour glyphs separately from the text colour.
+                    .text_color(rgb(0xffffff))
+                    .opacity(0.7)
+                    .child(line(meta_size, 1.25).min_w_0().child(streams::stream_label(name)))
                     .child(
                         line(meta_size, 1.25)
                             .flex_none()
                             .italic()
-                            .child(row.addon_name.clone()),
+                            .child(streams::stream_label(row.addon_name.clone())),
                     ),
             );
         }

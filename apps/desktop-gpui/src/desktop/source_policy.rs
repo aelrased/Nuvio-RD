@@ -239,6 +239,15 @@ impl Player {
     /// Opens the next match. `failure` is why the last one could not be opened; it is shown when
     /// no other is left (`skipAutoPlayStream`).
     pub(super) fn attempt_auto_stream(&mut self, failure: Option<String>, cx: &mut Context<Self>) {
+        self.start_auto_stream(failure, false, cx);
+    }
+
+    pub(super) fn start_auto_stream(
+        &mut self,
+        failure: Option<String>,
+        transcode: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(mut run) = self.app().auto_stream.take() else {
             return;
         };
@@ -279,7 +288,17 @@ impl Player {
         let limit = (run.fallbacks > 0 || run.kept).then_some(run.startup_seconds);
         let (meta, video) = (run.meta.clone(), run.video.clone());
         self.app().auto_stream = Some(run);
-        self.play_row_internal(meta, video, row, (None, true), true, cx);
+        self.play_row_internal(
+            meta,
+            video,
+            row,
+            (None, true),
+            streams::Attempt {
+                automatic: true,
+                transcode,
+            },
+            cx,
+        );
         // The P2P question waits for the user.
         let Some(seconds) = limit.filter(|_| !self.app().stream_page.waiting_for_consent()) else {
             return;

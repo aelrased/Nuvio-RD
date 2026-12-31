@@ -23,7 +23,7 @@ use super::models::{
     ServerIndexEntry, ServerItemDetails, ServerLibrary, ServerMediaFacts, ServerMediaKind, ServerPage,
     ServerPlayMethod, ServerPlaybackEvent, ServerPlaybackEventType, ServerPlaybackRequest,
     ServerPlaybackSession, ServerPlaybackTarget, ServerPlayerCapabilities, ServerSession, ServerSignIn,
-    ServerTitle, ServerTitleQuery, ServerTrack, ServerUserState,
+    ServerTitle, ServerTitleQuery, ServerTrack, ServerUserState, is_same_server_origin,
 };
 use super::provider::ServerProvider;
 
@@ -278,8 +278,6 @@ pub struct MediaStream {
     pub delivery_method: Option<String>,
     #[serde(default)]
     pub delivery_url: Option<String>,
-    #[serde(default)]
-    pub is_external_url: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1105,54 +1103,6 @@ impl<const EMBY: bool> MediaBrowserProvider<EMBY> {
         }
     }
 
-    /// A text subtitle file that the server offers outside the container. Some Emby responses
-    /// leave out `DeliveryUrl`, so build the documented subtitle endpoint from the stream index.
-    fn external_subtitle(
-        &self,
-        session: &ServerSession,
-        item_id: &str,
-        source: &MediaSource,
-        stream: &MediaStream,
-    ) -> Option<StreamSubtitle> {
-        let url = match stream
-            .delivery_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-        {
-            Some(delivery_url) => {
-                let resolved = self.resolve(session, delivery_url);
-                if stream.is_external_url == Some(true) {
-                    resolved
-                } else {
-                    with_api_key(&resolved, &session.token)
-                }
-            }
-            None => {
-                let index = stream.index?;
-                let path = format!(
-                    "/Videos/{}/{}/Subtitles/{}/Stream.{}",
-                    path_segment(item_id),
-                    path_segment(&source.id),
-                    index,
-                    stream.subtitle_format()
-                );
-                let resolved = build_url(&self.api_root(session), &path, &[]).ok()?;
-                with_api_key(&resolved, &session.token)
-            }
-        };
-        Some(StreamSubtitle {
-            url,
-            language: stream
-                .language
-                .clone()
-                .filter(|language| !language.trim().is_empty())
-                .unwrap_or_else(|| "und".into()),
-            name: stream.display_title.clone(),
-            headers: None,
-        })
-    }
-
     fn views_endpoint(&self, user_id: &str) -> Endpoint {
         if EMBY {
             Endpoint::new(&format!("/Users/{}/Views", path_segment(user_id)), &[])
@@ -1516,6 +1466,41 @@ impl<const EMBY: bool> MediaBrowserProvider<EMBY> {
             .collect())
     }
 
+    fn subtitle_url(
+        &self,
+        session: &ServerSession,
+        item_id: &str,
+        source_id: &str,
+        stream: &MediaStream,
+    ) -> Option<String> {
+        let delivery = stream.delivery_url.as_deref().unwrap_or_default().trim();
+        let resolved = if delivery.is_empty() {
+            // Emby can list sidecars without a DeliveryUrl. Its subtitle API uses the
+            // selected source's stream index, never the file path on the server.
+            if !EMBY || !stream.is_text_subtitle() || source_id.trim().is_empty() || item_id.trim().is_empty()
+            {
+                return None;
+            }
+            let index = stream.index.filter(|&index| index >= 0)?;
+            let path = format!(
+                "/Videos/{}/{}/Subtitles/{index}/Stream.srt",
+                path_segment(item_id),
+                path_segment(source_id)
+            );
+            self.resolve(session, &path)
+        } else if delivery.starts_with("//") {
+            return None;
+        } else if url::Url::parse(delivery).is_ok() {
+            delivery.to_owned()
+        } else if delivery.starts_with('/') {
+            self.resolve(session, delivery)
+        } else {
+            self.resolve(session, &format!("/{delivery}"))
+        };
+        is_same_server_origin(&session.connection.address, &resolved)
+            .then(|| with_api_key(&resolved, &session.token))
+    }
+
     fn playback_session(
         &self,
         session: &ServerSession,
@@ -1568,8 +1553,15 @@ impl<const EMBY: bool> MediaBrowserProvider<EMBY> {
         let subtitles = source
             .media_streams
             .iter()
-            .filter(|stream| stream.is_external_text_subtitle())
-            .filter_map(|stream| self.external_subtitle(session, item_id, source, stream))
+            .filter(|stream| stream.is_external_subtitle())
+            .filter_map(|stream| {
+                Some(StreamSubtitle {
+                    url: self.subtitle_url(session, item_id, &source.id, stream)?,
+                    language: stream.language.clone().unwrap_or_else(|| "und".into()),
+                    name: stream.display_title.clone(),
+                    headers: None,
+                })
+            })
             .collect();
         let audio_tracks = audio_tracks(source, &url, request.audio_stream_index);
         let burn_in_subtitles = burn_in_subtitles(source, &url);
@@ -1637,32 +1629,23 @@ fn burn_in_subtitles(source: &MediaSource, url: &str) -> Vec<ServerTrack> {
 }
 
 impl MediaStream {
-    fn is_external_text_subtitle(&self) -> bool {
-        let subtitle = self
-            .kind
-            .as_deref()
-            .is_some_and(|kind| kind.eq_ignore_ascii_case("Subtitle"));
-        let method = self.delivery_method.as_deref();
-        let external =
-            self.is_external || method.is_some_and(|method| method.eq_ignore_ascii_case("External"));
-        let deliverable = !method.is_some_and(|method| {
-            method.eq_ignore_ascii_case("Encode") || method.eq_ignore_ascii_case("Hls")
-        });
-        let text = self.is_text_subtitle_stream == Some(true)
-            || match self.codec.as_deref().map(str::trim) {
-                None | Some("") => true,
-                Some(codec) => TEXT_SUBTITLES.contains(&codec.to_ascii_lowercase().as_str()),
-            };
-        subtitle && external && deliverable && text
+    fn is_text_subtitle(&self) -> bool {
+        self.is_text_subtitle_stream.unwrap_or_else(|| {
+            self.codec.as_deref().is_some_and(|codec| {
+                TEXT_SUBTITLES
+                    .iter()
+                    .any(|format| format.eq_ignore_ascii_case(codec.trim()))
+            })
+        })
     }
 
-    fn subtitle_format(&self) -> String {
-        let codec = self.codec.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-        match codec.as_str() {
-            "subrip" | "" => "srt".into(),
-            "webvtt" => "vtt".into(),
-            other => other.into(),
-        }
+    fn is_external_subtitle(&self) -> bool {
+        let method = self.delivery_method.as_deref().unwrap_or_default();
+        self.kind
+            .as_deref()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("Subtitle"))
+            && (method.eq_ignore_ascii_case("External")
+                || (self.is_external && !method.eq_ignore_ascii_case("Encode")))
     }
 
     fn track(&self, selected: Option<i32>) -> Option<ServerTrack> {

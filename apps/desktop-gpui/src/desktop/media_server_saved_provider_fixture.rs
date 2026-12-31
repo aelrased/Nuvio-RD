@@ -320,8 +320,8 @@ impl Fixture {
                         false,
                         "POST",
                         "/emby/Sessions/Playing"
-                            | "/emby/Sessions/Playing/Progress"
-                            | "/emby/Sessions/Playing/Stopped",
+                        | "/emby/Sessions/Playing/Progress"
+                        | "/emby/Sessions/Playing/Stopped",
                     ) => Some(json!({})),
                     _ => None,
                 };
@@ -488,7 +488,7 @@ fn real_desktop_saved_plex_emby_scoped_relay_playback_and_back() {
         });
         let before = count();
         assert!(
-            rt().block_on(other.prepare_media_server(&row, &parent, &video))
+            rt().block_on(other.prepare_media_server(&row, &parent, &video, false))
                 .is_err()
         );
         assert_eq!(count(), before);
@@ -497,7 +497,7 @@ fn real_desktop_saved_plex_emby_scoped_relay_playback_and_back() {
             v.output.frame.is_some() && v.output.playback.position_ms > 0
         });
         act(&mut app, win, |v, _| {
-            let lease = v.app().active.as_ref().unwrap().server.as_ref().unwrap();
+            let lease = &v.app().active.as_ref().unwrap().server.as_ref().unwrap().lease;
             let parsed = url::Url::parse(lease.url()).unwrap();
             assert_eq!(parsed.host_str(), Some("127.0.0.1"));
             assert!(parsed.path().starts_with("/media/") && parsed.query().is_none());
@@ -527,7 +527,7 @@ fn real_desktop_saved_plex_emby_scoped_relay_playback_and_back() {
         let prior_probes = listener.probes.load(Ordering::Acquire);
         listener.stale.store(true, Ordering::Release);
         assert!(
-            rt().block_on(data.prepare_media_server(&row, &parent, &video))
+            rt().block_on(data.prepare_media_server(&row, &parent, &video, false))
                 .is_err()
         );
         assert_eq!(listener.media.load(Ordering::Acquire), prior_media);

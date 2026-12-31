@@ -3,7 +3,7 @@
 use super::*;
 use crate::services::{Catalog, Rail, catalog_settings::Definition, settings::catalog_key};
 use nuvio_core::addons::{AddonBehaviorHints, AddonCatalog, AddonExtraProperty, AddonManifest};
-use nuvio_engines::servers::matcher::catalog_ids;
+use nuvio_engines::servers::{PLEX_ID, matcher::catalog_ids, plex::artwork};
 
 /// No addon has such an address, so it tells a server's catalog from an addon's.
 const SCHEME: &str = "server:";
@@ -69,18 +69,14 @@ fn catalog(server: &ServerConnection, id: &str, name: String, pages: bool) -> Ca
 /// `#nuvio-plex=<connection_id>` marker lets `ImageCache` sign the request ephemerally.
 pub(super) fn picture(url: Option<String>, session: &ServerSession) -> Option<String> {
     url.filter(|url| {
-        let token_free = session.token.is_empty() || !url.contains(&session.token);
-        if !token_free {
+        if !session.token.is_empty() && url.contains(&session.token) {
             return false;
         }
-        if let Some((base, fragment)) = url.split_once('#') {
-            let plex_marked = session.connection.provider_id == nuvio_engines::servers::PLEX_ID
-                && !fragment.contains('&')
-                && nuvio_engines::servers::plex::artwork::connection_id(url).as_deref()
-                    == Some(session.connection.id.as_str())
-                && nuvio_engines::servers::plex::artwork::signed(url, &session.connection.address, "probe")
-                    .is_some();
-            return plex_marked && is_same_server_origin(&session.connection.address, base);
+        if let Some((base, _)) = url.split_once('#') {
+            return session.connection.provider_id == PLEX_ID
+                && artwork::connection_id(url).as_deref() == Some(&session.connection.id)
+                && is_same_server_origin(&session.connection.address, base)
+                && artwork::request_url(url, &session.connection.address).is_some();
         }
         is_same_server_origin(&session.connection.address, url)
     })
@@ -92,32 +88,32 @@ pub(crate) fn plex_artwork_request(
     profile: i32,
     url: &str,
 ) -> Option<nuvio_net::ImageFetchRequest> {
-    let connection_id = nuvio_engines::servers::plex::artwork::connection_id(url)?;
+    let connection_id = artwork::connection_id(url)?;
     if !db.provider_credentials_available() {
         return None;
     }
-    let raw_connections = db
-        .get_setting(&format!("{PREFIX}{}", connection_key(profile)))
-        .ok()
-        .flatten()?;
-    let connections: Vec<ServerConnection> = serde_json::from_str(&raw_connections).ok()?;
-    let server = connections.into_iter().find(|server| {
-        server.enabled && server.id == connection_id && server.provider_id == nuvio_engines::servers::PLEX_ID
-    })?;
+    let server = enabled_servers(db, profile)
+        .find(|server| server.id == connection_id && server.provider_id == PLEX_ID)?;
+    let target = artwork::request_url(url, &server.address)?;
     let token = db
         .get_setting(&format!("{PREFIX}credential.{}", server.credential_ref))
         .ok()
         .flatten()
         .filter(|token| !token.trim().is_empty())?;
-    let signed = nuvio_engines::servers::plex::artwork::signed(url, &server.address, &token)?;
     Some(nuvio_net::ImageFetchRequest {
-        url: signed,
+        url: target.into(),
         headers: vec![("X-Plex-Token".to_string(), token)],
     })
 }
 
 /// The addresses pictures may come from, although they are in the home network.
 pub(crate) fn addresses(db: &nuvio_storage::Database, profile: i32) -> Vec<String> {
+    enabled_servers(db, profile)
+        .map(|server| server.address)
+        .collect()
+}
+
+fn enabled_servers(db: &nuvio_storage::Database, profile: i32) -> impl Iterator<Item = ServerConnection> {
     db.get_setting(&format!("{PREFIX}{}", connection_key(profile)))
         .ok()
         .flatten()
@@ -125,8 +121,6 @@ pub(crate) fn addresses(db: &nuvio_storage::Database, profile: i32) -> Vec<Strin
         .unwrap_or_default()
         .into_iter()
         .filter(|server| server.enabled)
-        .map(|server| server.address)
-        .collect()
 }
 
 impl Access {
@@ -450,7 +444,6 @@ mod tests {
 
     #[test]
     fn plex_artwork_markers_pass_picture_filter_and_sign_only_from_protected_store() {
-        use nuvio_engines::servers::{PLEX_ID, plex::artwork};
         let address = "http://127.0.0.1:32400";
         let plex_conn: ServerConnection = serde_json::from_value(serde_json::json!({
             "id": "p1",
@@ -491,7 +484,10 @@ mod tests {
         let data = Data::new(db.clone(), 5, 5).unwrap();
         data.seed_servers(&[plex_conn], "plex-secret");
         let resolved = plex_artwork_request(&db, 5, &link).unwrap();
-        assert!(resolved.url.contains("X-Plex-Token=plex-secret"));
+        assert!(!resolved.url.contains("plex-secret"));
+        assert!(plex_artwork_request(&db, 5, &format!("{link}&extra=1")).is_none());
+        let foreign = format!("{address}/photo/:/transcode?url=https://other.invalid/img#nuvio-plex=p1");
+        assert!(plex_artwork_request(&db, 5, &foreign).is_none());
         assert!(
             resolved
                 .headers

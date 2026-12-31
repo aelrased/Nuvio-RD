@@ -115,9 +115,14 @@ impl Player {
         match saved {
             Err(error) => a.notice = Some(error),
             Ok(()) if consent.automatic => self.retry_auto_stream(consent.row, cx),
-            Ok(()) => {
-                self.play_row_internal(consent.meta, consent.video, consent.row, consent.start, false, cx)
-            }
+            Ok(()) => self.play_row_internal(
+                consent.meta,
+                consent.video,
+                consent.row,
+                consent.start,
+                Attempt::default(),
+                cx,
+            ),
         }
         cx.notify();
     }

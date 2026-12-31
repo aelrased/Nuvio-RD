@@ -261,8 +261,9 @@ fn quiet(text: String) -> Div {
     div()
         .truncate()
         .whole(14., 16.4)
-        .text_color(rgba(0xffffffb3))
-        .child(text)
+        .text_color(rgb(0xffffff))
+        .opacity(0.7)
+        .child(streams::stream_label(text))
 }
 
 impl Player {
@@ -308,7 +309,7 @@ impl Player {
                                     .truncate()
                                     .whole(16., 18.7)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(name),
+                                    .child(streams::stream_label(name)),
                             )
                             .children(title.map(quiet)),
                     ),

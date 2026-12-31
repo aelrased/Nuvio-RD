@@ -7,30 +7,40 @@ const HEIGHT: f32 = 20.;
 /// Badge images are drawn 16 dp high; decoding twice that keeps them sharp.
 const EDGE: u32 = 192;
 
-/// The image of a badge, `height` high and as wide as it is within `wide`. Without one that can be
-/// shown there is no badge.
-pub(in crate::desktop) fn image(
-    url: &str,
-    height: f32,
-    wide: std::ops::RangeInclusive<f32>,
-    a: &Desktop,
-) -> Option<Div> {
+pub(in crate::desktop) enum BadgeSize {
+    Preview,
+    Stream,
+    Player,
+}
+
+/// Keep the badge visible if the image is unavailable. Checking the outcome also keeps a failed
+/// image eligible for the artwork cache's normal retry while its name is on screen.
+pub(in crate::desktop) fn image_or_name(url: &str, name: &str, size: BadgeSize, a: &Desktop) -> Div {
+    use super::super::art::Plays;
+    let (height, least, most, plays) = match size {
+        BadgeSize::Preview => (18., 30., 104., Plays::Always),
+        BadgeSize::Stream => (16., 34., 92., Plays::Never),
+        BadgeSize::Player => (22., 46., 128., Plays::Always),
+    };
     let url = url.trim();
-    let images = a.data.as_ref()?.images.as_ref()?;
-    if url.is_empty() || a.artwork.variant_outcome(url, EDGE) == Some(false) {
-        return None;
-    }
+    let images = a.data.as_ref().and_then(|data| data.images.as_ref());
+    let Some(images) = images.filter(|_| a.artwork.variant_outcome(url, EDGE) != Some(false)) else {
+        // Image packs often set the text color to transparent.
+        return words(name.to_owned())
+            .max_w(px(most))
+            .truncate()
+            .px(px(4.))
+            .rounded(px(4.))
+            .bg(rgb(0x303338));
+    };
     // Its width is known once it is decoded; until then it takes the least it may have.
-    let (least, most) = (*wide.start(), *wide.end());
     let aspect = a.artwork.aspect(url, EDGE);
     let width = aspect.map_or(least, |aspect| (height * aspect).clamp(least, most));
-    // Some of them move.
-    let picture = a
-        .artwork
-        .playing(super::super::art::Plays::Always)
-        .fitted(images.clone(), url.to_owned(), EDGE, 6., ObjectFit::Contain);
-    let picture = picture.w(px(width)).h(px(height));
-    Some(div().flex_none().child(picture))
+    let picture =
+        a.artwork
+            .playing(plays)
+            .fitted(images.clone(), url.to_owned(), EDGE, 6., ObjectFit::Contain);
+    div().flex_none().child(picture.w(px(width)).h(px(height)))
 }
 
 /// `player-badges`: under the title of what plays.
@@ -47,9 +57,9 @@ pub(in crate::desktop) fn playing(a: &Desktop) -> Option<Div> {
             .border_1()
             .border_color(color(&badge.border_color).unwrap_or(rgba(0)))
             .when_some(fill, |chip, fill| chip.bg(fill));
-        Some(chip.child(image(&badge.image_url, 22., 46.0..=128., a)?))
+        chip.child(image_or_name(&badge.image_url, &badge.name, BadgeSize::Player, a))
     };
-    let chips: Vec<_> = a.stream_page.badges.shown.iter().filter_map(chip).collect();
+    let chips: Vec<_> = a.stream_page.badges.shown.iter().map(chip).collect();
     (!chips.is_empty()).then(|| {
         div()
             .max_w(px(760.))
@@ -163,12 +173,7 @@ pub(in crate::desktop) fn row(
             chips.push(chip().bg(color(&badge.tag_color).unwrap_or(card)).child(
                 words(label(&badge.name, cx)).text_color(color(&badge.text_color).unwrap_or(rgb(0xf5f7f8))),
             ));
-        } else if let Some(images) = a.data.as_ref().and_then(|d| d.images.as_ref()) {
-            // Its width is known once it is decoded; until then it takes the least it may have.
-            let wide = a
-                .artwork
-                .aspect(url, EDGE)
-                .map_or(34., |aspect| (16. * aspect).clamp(34., 92.));
+        } else {
             let fill = color(&badge.tag_color).filter(|_| badge.tag_style.eq_ignore_ascii_case("filled"));
             chips.push(
                 div()
@@ -182,12 +187,7 @@ pub(in crate::desktop) fn row(
                     .when_some(color(&badge.border_color), |chip, line| {
                         chip.border_1().border_color(line)
                     })
-                    .child(
-                        a.artwork
-                            .fitted(images.clone(), url.to_owned(), EDGE, 6., ObjectFit::Contain)
-                            .w(px(wide))
-                            .h(px(16.)),
-                    ),
+                    .child(image_or_name(url, &badge.name, BadgeSize::Stream, a)),
             );
         }
     }
@@ -219,6 +219,19 @@ pub(in crate::desktop) fn row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_badges_still_have_content_without_artwork() {
+        let mut desktop = Desktop::new();
+        assert!(playing(&desktop).is_none());
+        desktop.stream_page.badges.shown.push(StreamBadge {
+            name: "4K".into(),
+            image_url: "https://badges.invalid/4k.png".into(),
+            text_color: "#00000000".into(),
+            ..Default::default()
+        });
+        assert!(playing(&desktop).is_some());
+    }
 
     #[test]
     fn sizes_and_colors_read_like_the_reference() {

@@ -5,7 +5,7 @@ use crate::{Profile, host::ApiState, servers_matcher::ServerMatcher};
 use nuvio_core::streams::StreamItem;
 use nuvio_engines::servers::{
     ServerConnection, ServerError, ServerSession,
-    models::ServerItemDetails,
+    models::{ServerItemDetails, ServerPlaybackEvent, ServerPlaybackSession},
     provider::ServerProvider,
     sync::{ServerSyncSnapshot, SyncedServer},
 };
@@ -32,6 +32,18 @@ impl Profile {
         Fut: Future<Output = Result<T, ServerError>>,
     {
         crate::servers::call(&self.api, id, ask).await
+    }
+
+    pub async fn report_server_playback(
+        &self,
+        started: &ServerSession,
+        playback: &ServerPlaybackSession,
+        event: ServerPlaybackEvent,
+    ) -> Result<(), ServerError> {
+        crate::servers::call_for_playback(&self.api, started, |provider, session| async move {
+            provider.report(&session, playback, event).await
+        })
+        .await
     }
 
     /// The servers that may have a title of an addon, or the one a server's own title is on.

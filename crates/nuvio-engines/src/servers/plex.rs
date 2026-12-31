@@ -450,43 +450,51 @@ pub mod artwork {
     }
 
     pub fn connection_id(url: &str) -> Option<String> {
-        let fragment = url.split_once('#').map(|(_, fragment)| fragment).unwrap_or("");
-        let value = fragment
-            .split('&')
-            .find_map(|part| part.strip_prefix(MARK))?
-            .to_string();
+        let (base, fragment) = url.split_once('#')?;
+        let value = fragment.strip_prefix(MARK)?;
+        if fragment.contains(['&', '#']) || !url::Url::parse(base).ok()?.path().ends_with(PHOTO_PATH) {
+            return None;
+        }
         let decoded = url::form_urlencoded::parse(format!("v={value}").as_bytes())
             .next()
             .map(|(_, value)| value.into_owned())?;
         (!decoded.trim().is_empty()).then_some(decoded)
     }
 
-    pub fn signed(url: &str, address: &str, token: &str) -> Option<String> {
-        let link = url::Url::parse(url.split('#').next().unwrap_or(url)).ok()?;
+    /// Resolve an unsigned image against the current connection. Only accept
+    /// the local artwork paths and sizing parameters emitted by picture().
+    pub fn request_url(url: &str, address: &str) -> Option<url::Url> {
+        let link = url::Url::parse(url).ok()?;
         if !link.path().ends_with(PHOTO_PATH) {
             return None;
         }
-        let server = url::Url::parse(address).ok()?;
-        let mut signed = server.clone();
-        let base_path = server.path().trim_end_matches('/');
-        let mut path = String::from(base_path);
-        path.push_str(PHOTO_PATH);
-        signed.set_path(&path);
-        signed.set_query(None);
-        signed.set_fragment(None);
-        let pairs: Vec<(String, String)> = link
-            .query_pairs()
-            .filter(|(name, _)| !name.eq_ignore_ascii_case(TOKEN_HEADER))
-            .map(|(name, value)| (name.into_owned(), value.into_owned()))
-            .collect();
-        {
-            let mut query = signed.query_pairs_mut();
-            for (name, value) in pairs {
-                query.append_pair(&name, &value);
+        let mut target = url::Url::parse(address).ok()?;
+        target.set_path(&format!("{}{PHOTO_PATH}", target.path().trim_end_matches('/')));
+        target.set_query(None);
+        target.set_fragment(None);
+        let mut picture = false;
+        for (name, value) in link.query_pairs() {
+            match name.as_ref() {
+                "url"
+                    if !picture
+                        && value.starts_with('/')
+                        && !value.starts_with("//")
+                        && !value.contains('\\') =>
+                {
+                    picture = true
+                }
+                "width" | "height" | "minSize" | "upscale" if value.parse::<u32>().is_ok() => {}
+                _ => return None,
             }
-            query.append_pair(TOKEN_HEADER, token);
+            target.query_pairs_mut().append_pair(&name, &value);
         }
-        Some(signed.to_string())
+        picture.then_some(target)
+    }
+
+    pub fn signed(url: &str, address: &str, token: &str) -> Option<String> {
+        let mut target = request_url(url, address)?;
+        target.query_pairs_mut().append_pair(TOKEN_HEADER, token);
+        Some(target.to_string())
     }
 }
 
@@ -1001,6 +1009,7 @@ struct Cached<T> {
     value: T,
 }
 
+#[derive(Clone)]
 struct PlexPlay {
     rating_key: String,
     key: String,
@@ -1971,88 +1980,73 @@ impl ServerProvider for PlexProvider {
             let Some(play_session) = playback.play_session_id.clone() else {
                 return Ok(());
             };
-            let (sends_timeline, state_value, transcoded) = {
+            let stopping = event.event_type == ServerPlaybackEventType::Stop;
+            let play = {
                 let mut state = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(play) = state.plays.get_mut(&play_session) else {
+                if stopping {
+                    state.plays.remove(&play_session)
+                } else {
+                    state.plays.get_mut(&play_session).map(|play| {
+                        play.playing = true;
+                        play.clone()
+                    })
+                }
+            };
+            let Some(play) = play else { return Ok(()) };
+            let session_header = [(SESSION_HEADER.to_string(), play_session.clone())];
+            let timeline = async {
+                if !play.playing {
                     return Ok(());
-                };
-                let state_value = if event.event_type == ServerPlaybackEventType::Stop {
+                }
+                let state = if stopping {
                     "stopped"
                 } else if event.is_paused || event.event_type == ServerPlaybackEventType::Pause {
                     "paused"
                 } else {
                     "playing"
                 };
-                let sends_timeline = event.event_type != ServerPlaybackEventType::Stop || play.playing;
-                if event.event_type != ServerPlaybackEventType::Stop {
-                    play.playing = true;
-                }
-                let info = (
-                    play.rating_key.clone(),
-                    play.key.clone(),
-                    play.duration_ms,
-                    play.transcoded,
-                );
-                let transcoded = info.3;
-                let _ = info;
-                (sends_timeline, state_value, transcoded)
+                self.execute(
+                    session,
+                    "GET",
+                    TIMELINE_PATH,
+                    &Self::query(&[
+                        ("ratingKey", Some(play.rating_key)),
+                        ("key", Some(play.key)),
+                        ("state", Some(state.to_string())),
+                        ("time", Some(event.position_ms.max(0).to_string())),
+                        (
+                            "duration",
+                            (play.duration_ms > 0).then(|| play.duration_ms.to_string()),
+                        ),
+                        ("hasMDE", Some("1".into())),
+                    ]),
+                    &session_header,
+                    None,
+                    &[],
+                )
+                .await
+                .map(|_| ())
             };
-            let (rating_key, key, duration_ms) = {
-                let state = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-                let play = state.plays.get(&play_session);
-                match play {
-                    Some(play) => (play.rating_key.clone(), play.key.clone(), play.duration_ms),
-                    None => return Ok(()),
-                }
-            };
-            let session_header = vec![(SESSION_HEADER.to_string(), play_session.clone())];
-            let mut timeline_error = None;
-            if sends_timeline
-                && let Err(error) = self
-                    .execute(
-                        session,
-                        "GET",
-                        TIMELINE_PATH,
-                        &Self::query(&[
-                            ("ratingKey", Some(rating_key)),
-                            ("key", Some(key)),
-                            ("state", Some(state_value.to_string())),
-                            ("time", Some(event.position_ms.max(0).to_string())),
-                            ("duration", (duration_ms > 0).then(|| duration_ms.to_string())),
-                            ("hasMDE", Some("1".into())),
-                        ]),
-                        &session_header,
-                        None,
-                        &[],
-                    )
-                    .await
-            {
-                timeline_error = Some(error);
+            if !stopping {
+                return timeline.await;
             }
-            if event.event_type == ServerPlaybackEventType::Stop {
-                {
-                    let mut state = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-                    state.plays.remove(&play_session);
-                }
-                self.forget(session);
-                if transcoded {
-                    let _ = self
-                        .execute(
-                            session,
-                            "GET",
-                            TRANSCODE_STOP_PATH,
-                            &Self::query(&[("session", Some(play_session.clone()))]),
-                            &session_header,
-                            None,
-                            &[],
-                        )
-                        .await;
-                }
+            self.forget(session);
+            if !play.transcoded {
+                return timeline.await;
             }
-            if let Some(error) = timeline_error {
-                return Err(error);
-            }
-            Ok(())
+            // A slow or failed timeline update must not prevent transcode cleanup.
+            let query = Self::query(&[("session", Some(play_session))]);
+            let stop = self.execute(
+                session,
+                "GET",
+                TRANSCODE_STOP_PATH,
+                &query,
+                &session_header,
+                None,
+                &[],
+            );
+            let (reported, stopped) = tokio::join!(timeline, stop);
+            reported.and(stopped.map(|_| ()))
         })
     }
 }

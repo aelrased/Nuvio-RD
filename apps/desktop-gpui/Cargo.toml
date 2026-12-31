@@ -46,6 +46,7 @@ sha2 = "0.10"
 ttf-parser = "0.25"
 futures = "0.3"
 url = "2"
+percent-encoding = "2"
 dirs = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 uuid = {version = "1", features = ["v4"]}
@@ -53,10 +54,13 @@ uuid = {version = "1", features = ["v4"]}
 raw-window-handle = "0.6"
 smallvec = "1"
 unicode-segmentation = "1"
+icu_properties = "2"
 # Makes pictures smaller (`desktop/art/scale.rs`), several times faster than `image` does.
 fast_image_resize = { version = "6", default-features = false, features = ["std"] }
 # SVG pictures from outside (`desktop/art/vector.rs`); the version GPUI itself uses.
 resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+# Inline badge artwork, using the same data URL parser as usvg.
+data-url = "0.3"
 
 # `video_surface.rs`, and what `crates/nuvio-platform/src/sleep.rs` uses.
 [target.'cfg(windows)'.dependencies]

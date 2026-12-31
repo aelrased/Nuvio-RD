@@ -84,22 +84,44 @@ pub(in crate::desktop) fn hero_background_color(a: &Desktop) -> u32 {
 /// The backdrop of the whole page, in the two modes that have one.
 pub(in crate::desktop) fn persistent_background(a: &Desktop) -> Option<Div> {
     let mode = mode(a);
-    a.home.featured()?;
-    if !a.home.settings.hero_enabled || mode == Mode::Normal {
-        return None;
-    }
-    if mode == Mode::DominantColor {
-        return Some(div().absolute().inset_0().bg(rgb(hero_background_color(a))));
+    let enabled = a.home.settings.hero_enabled && a.home.featured().is_some();
+    if !enabled || mode != Mode::Cinematic {
+        a.home.backdrop_url.take();
+        return (enabled && mode == Mode::DominantColor)
+            .then(|| div().absolute().inset_0().bg(rgb(hero_background_color(a))));
     }
     let (at, _) = a.home.pager.position(frame_clock::now());
-    let pictures: Vec<_> = [(at.floor(), 1.), (at.floor() + 1., at - at.floor())]
-        .into_iter()
-        .filter(|(_, alpha)| *alpha > 0.)
-        .filter_map(|(page, alpha)| {
-            let item = &a.home.slides[wrapped(page, a.home.slides.len())];
-            Some((picture_of(item)?, alpha))
-        })
-        .collect();
+    let slides = &a.home.slides;
+    let picture = |page| picture_of(&slides[wrapped(page, slides.len())]);
+    let current = picture(at.floor());
+    let mut pictures = Vec::with_capacity(3);
+    let mut last = a.home.backdrop_url.borrow_mut();
+    // Keep requesting the current picture even when the previous one covers the wait.
+    match current {
+        Some(url) if a.artwork.has_cinematic_backdrop(url) => {
+            if last.as_ref() != Some(url) {
+                *last = Some(url.clone());
+            }
+        }
+        Some(url) if a.artwork.variant_outcome(url, 1920).is_none() => {
+            if let Some(previous) = last
+                .as_ref()
+                .filter(|prev| a.artwork.has_cinematic_backdrop(prev))
+            {
+                pictures.push((previous, 1.));
+            }
+        }
+        _ => *last = None,
+    }
+    if let Some(url) = current {
+        pictures.push((url, 1.));
+    }
+    let part = at - at.floor();
+    if part > 0.
+        && let Some(next) = picture(at.floor() + 1.)
+    {
+        pictures.push((next, part));
+    }
     Some(blurred(a, base_background(a), &pictures))
 }
 
@@ -172,7 +194,15 @@ fn backdrop(
         .and_then(picture_of)
         .filter(|_| cache.is_some())
         .is_none_or(|url| a.artwork.variant_outcome(url, 1920).is_some());
-    if let Some(kind) = pending_kind(true, true, false, still && !plays && !arrived, false) {
+    let waiting_for_art = still && !plays && !arrived;
+    let covered = waiting_for_art
+        && cinematic
+        && home
+            .backdrop_url
+            .borrow()
+            .as_ref()
+            .is_some_and(|url| a.artwork.has_cinematic_backdrop(url));
+    if let Some(kind) = pending_kind(true, true, false, waiting_for_art && !covered, false) {
         view = view.child(
             placeholder(kind, waiting())
                 .absolute()

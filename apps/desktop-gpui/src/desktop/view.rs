@@ -262,8 +262,19 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
     let look = super::poster_shelf::look(a);
     let posters = look.width.max(look.height);
     let watching = super::continue_watching::card::size(a, width);
+    let cinematic = a.data.as_ref().is_some_and(|data| match a.page {
+        Page::Section(Section::Home) => {
+            a.home.settings.hero_enabled
+                && super::home::background_mode(&data.poster.home_background_mode)
+                    == nuvio_core::meta_screen::MetaScreenBackgroundMode::Cinematic
+        }
+        Page::Details(_) | Page::Opening(_) => {
+            data.meta_screen.background_mode == nuvio_core::meta_screen::MetaScreenBackgroundMode::Cinematic
+        }
+        _ => false,
+    });
     a.artwork
-        .begin([posters, watching.0.max(watching.1)].map(grown), window);
+        .begin([posters, watching.0.max(watching.1)].map(grown), cinematic, window);
     if let Some(cache) = a.data.as_ref().and_then(|data| data.images.as_ref()) {
         a.artwork.look_again(cache, cx);
     }

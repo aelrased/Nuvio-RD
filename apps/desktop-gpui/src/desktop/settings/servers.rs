@@ -202,7 +202,7 @@ impl Player {
     pub(in crate::desktop) fn remove_server(&mut self, id: String, cx: &mut Context<Self>) {
         let playing = self.app().active.as_ref();
         let playing = playing.and_then(|playback| playback.server.as_ref());
-        if playing.is_some_and(|lease| lease.connection_id() == id) {
+        if playing.is_some_and(|server| server.lease.connection_id() == id) {
             self.stop(cx);
         }
         self.server_work(

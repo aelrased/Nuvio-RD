@@ -5,15 +5,15 @@ use super::{Data, Result, err};
 use nuvio_core::{
     PlayerPlaybackSnapshot,
     meta::{MetaDetails, MetaPreview},
-    streams::{StreamItem, StreamSubtitle},
+    streams::StreamItem,
 };
 pub(crate) use nuvio_engines::servers::ServerConnectionView as ConnectionView;
 use nuvio_engines::servers::{
     ServerConnection, ServerError, ServerFailure, ServerSession, ServerSignInInput,
     models::{
         ServerCapability, ServerItemRef, ServerMediaKind, ServerPlayMethod, ServerPlaybackEvent,
-        ServerPlaybackEventType, ServerPlaybackRequest, ServerPlaybackSession, ServerPlaybackTarget,
-        ServerPlayerCapabilities, is_same_server_origin,
+        ServerPlaybackEventType, ServerPlaybackRequest, ServerPlaybackTarget, ServerPlayerCapabilities,
+        is_same_server_origin,
     },
     provider::ServerProvider,
     relay, server_provider_by_id,
@@ -21,7 +21,6 @@ use nuvio_engines::servers::{
 use nuvio_gpui_tracking::servers as release;
 use std::{
     collections::{HashMap, VecDeque},
-    fmt,
     future::Future,
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::{Duration, Instant},
@@ -56,7 +55,6 @@ struct Choice {
     video: String,
     target: ServerPlaybackTarget,
     media_extension: Option<String>,
-    force_transcode: bool,
 }
 impl Choice {
     /// Badges change how a result looks, and not what it is.
@@ -469,7 +467,6 @@ impl Data {
                 media: meta.id.clone(),
                 video: video.into(),
                 media_extension: row.behavior_hints.filename.as_deref().and_then(media_extension),
-                force_transcode: false,
                 target: ServerPlaybackTarget {
                     item: ServerItemRef {
                         connection_id: target.item.connection_id,
@@ -495,32 +492,6 @@ impl Data {
         let known = known.find(|known| known.is(row) && known.media == media && known.video == video);
         let known = known.ok_or("Choose a current source from this media server first.")?;
         Ok((known.target.clone(), known.media_extension.clone()))
-    }
-
-    fn take_playback_choice(
-        &self,
-        row: &StreamItem,
-        media: &str,
-        video: &str,
-    ) -> Result<(ServerPlaybackTarget, bool)> {
-        let mut state = self.engines.servers.state();
-        let known = state
-            .candidates
-            .iter_mut()
-            .find(|known| known.is(row) && known.media == media && known.video == video)
-            .ok_or("Choose a current source from this media server first.")?;
-        let force_transcode = std::mem::take(&mut known.force_transcode);
-        Ok((known.target.clone(), force_transcode))
-    }
-
-    /// Marks this candidate row so its next preparation asks the media server to transcode.
-    pub(crate) fn request_server_transcode(&self, row: &StreamItem) -> bool {
-        let mut state = self.engines.servers.state();
-        let Some(known) = state.candidates.iter_mut().find(|known| known.is(row)) else {
-            return false;
-        };
-        known.force_transcode = true;
-        true
     }
 
     pub async fn prepare_server_download(
@@ -588,8 +559,9 @@ impl Data {
         row: &StreamItem,
         media: &str,
         video: &str,
+        force_transcode: bool,
     ) -> Result<ServerPlayback> {
-        let (target, force_transcode) = self.take_playback_choice(row, media, video)?;
+        let (target, _) = self.chosen(row, media, video)?;
         let capabilities = ServerPlayerCapabilities {
             direct_play_all: !force_transcode,
             allow_direct_play: !force_transcode,
@@ -609,285 +581,168 @@ impl Data {
             }
         });
         let ((mut playback, supports_transcoding), session) = asked.await?;
-        if playback.target.item != target.item {
-            return Err("The server returned a different playback item.".into());
-        }
-        let source = target.media_source_id.as_ref();
-        if source.is_some_and(|id| id != &playback.media_source_id) {
-            return Err("The selected media server source changed. Reload the title's streams.".into());
-        }
-        let lease = relay::open(&session.connection.address, &playback)
-            .await
-            .map_err(err)?;
-        // Scrub raw tokenized URLs and auth headers before retaining report metadata.
+        let direct = playback.play_method == ServerPlayMethod::DirectPlay;
+        let lease = if playback.target.item != target.item {
+            Err("The server returned a different playback item.".to_owned())
+        } else if target
+            .media_source_id
+            .as_ref()
+            .is_some_and(|id| id != &playback.media_source_id)
+        {
+            Err("The selected media server source changed. Reload the title's streams.".to_owned())
+        } else if force_transcode && direct {
+            Err("The server did not offer a transcoded stream.".to_owned())
+        } else {
+            relay::open(&session.connection.address, &playback)
+                .await
+                .map_err(err)
+        };
+
+        // Plex and Silo allocate session state even for direct play. Release
+        // it if opening the relay failed or the UI discards the prepared result.
+        let cleanup = !direct
+            || matches!(
+                session.connection.provider_id.as_str(),
+                nuvio_engines::servers::PLEX_ID | nuvio_engines::servers::SILO_ID
+            );
         playback.url.clear();
         playback.headers.clear();
         playback.subtitles.clear();
-        Ok(ServerPlayback {
-            lease,
-            playback,
-            supports_transcoding,
-        })
-    }
-
-    pub(crate) async fn report_server_playback(
-        &self,
-        playback: &ServerPlaybackSession,
-        event: ServerPlaybackEvent,
-    ) -> Result<()> {
-        const REPORT_PATIENCE: Duration = Duration::from_secs(5);
-        let asked = self.on_server(&playback.target.item.connection_id, |api, session| {
-            let playback = playback.clone();
-            async move { api.report(&session, &playback, event).await }
-        });
-        tokio::time::timeout(REPORT_PATIENCE, asked)
-            .await
-            .map_err(|_| "Timed out reporting playback to media server.".to_owned())?
-            .map(|((), _)| ())
-    }
-
-    /// Spawns an ordered playback reporter that emits Start/Progress/Pause/Resume/Stop events.
-    pub(crate) fn watch_server_playback(&self, server: ServerPlayback) -> ServerWatcher {
-        let ServerPlayback {
-            lease,
-            playback,
-            supports_transcoding,
-        } = server;
-        let subtitles = lease.subtitles().to_vec();
-        let connection_id = lease.connection_id().to_owned();
-        let play_method = playback.play_method;
-        let transcoding = play_method != ServerPlayMethod::DirectPlay;
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (events, mut queue) = tokio::sync::mpsc::channel(8);
+        let monitor = ServerMonitor::new(events, cleanup);
         let data = self.clone();
         let work = tokio::spawn(async move {
-            while let Some(event) = rx.recv().await {
-                let _ = data.report_server_playback(&playback, event).await;
+            while let Some(event) = queue.recv().await {
+                let report = data.tracking().report_server_playback(&session, &playback, event);
+                if !matches!(
+                    tokio::time::timeout(Duration::from_secs(5), report).await,
+                    Ok(Ok(()))
+                ) {
+                    eprintln!("Nuvio could not report playback to the media server.");
+                }
+                if event.event_type == ServerPlaybackEventType::Stop {
+                    break;
+                }
             }
         });
-        ServerWatcher {
-            lease: Some(lease),
-            connection_id,
-            subtitles,
-            supports_transcoding,
-            play_method,
-            monitor: Arc::new(Mutex::new(ServerMonitor::new(transcoding))),
-            last_snapshot: Arc::new(Mutex::new((0, false))),
-            events: Some(tx),
-            work: Some(work),
-        }
+        Ok(ServerPlayback {
+            lease: lease?,
+            can_transcode: direct && supports_transcoding,
+            monitor,
+            work,
+        })
     }
 }
 
-/// Prepared loopback media server stream paired with sanitized session metadata for lifecycle reporting.
+/// A prepared source owns the relay and its ordered reports from creation to drop.
 pub struct ServerPlayback {
     pub lease: relay::Lease,
-    playback: ServerPlaybackSession,
-    supports_transcoding: bool,
+    pub can_transcode: bool,
+    monitor: ServerMonitor,
+    work: tokio::task::JoinHandle<()>,
 }
 
 impl ServerPlayback {
-    pub fn url(&self) -> &str {
-        self.lease.url()
+    pub(crate) fn observe(&mut self, p: &PlayerPlaybackSnapshot, shown: bool, failed: bool) {
+        self.monitor.observe(p, shown, Instant::now());
+        if failed {
+            self.lease.revoke();
+            self.monitor.stop();
+        }
     }
 
-    #[cfg(test)]
-    pub fn play_method(&self) -> ServerPlayMethod {
-        self.playback.play_method
-    }
-
-    #[cfg(test)]
-    pub fn can_fallback_to_transcode(&self) -> bool {
-        self.supports_transcoding && self.playback.play_method == ServerPlayMethod::DirectPlay
-    }
-}
-
-impl fmt::Debug for ServerPlayback {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ServerPlayback")
-            .field("url", &self.lease.url())
-            .field("play_method", &self.playback.play_method)
-            .field("supports_transcoding", &self.supports_transcoding)
-            .finish()
+    /// Dropping the other fields revokes the relay and queues the final Stop.
+    pub(crate) fn finish(self) -> tokio::task::JoinHandle<()> {
+        self.work
     }
 }
 
-const SERVER_PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
-const SERVER_SEEK_THRESHOLD_MS: i64 = 5_000;
-const SERVER_SEEK_MIN_GAP: Duration = Duration::from_secs(1);
-
-#[derive(Debug, Default)]
 struct ServerMonitor {
-    started: bool,
-    paused: bool,
+    events: tokio::sync::mpsc::Sender<ServerPlaybackEvent>,
+    cleanup: bool,
     stopped: bool,
-    transcoding: bool,
-    last_report_at: Option<Instant>,
-    last_position_ms: i64,
+    last_report: Option<Instant>,
+    position_ms: i64,
+    paused: bool,
 }
 
 impl ServerMonitor {
-    fn new(transcoding: bool) -> Self {
+    fn new(events: tokio::sync::mpsc::Sender<ServerPlaybackEvent>, cleanup: bool) -> Self {
         Self {
-            transcoding,
-            ..Self::default()
+            events,
+            cleanup,
+            stopped: false,
+            last_report: None,
+            position_ms: 0,
+            paused: false,
         }
     }
 
-    fn observe(&mut self, p: &PlayerPlaybackSnapshot, shown: bool, at: Instant) -> Option<ServerPlaybackEvent> {
-        if self.stopped || !shown {
-            return None;
-        }
-        let pos = p.position_ms.max(0);
-        if p.ended {
-            self.stopped = true;
-            return (self.started || self.transcoding).then_some(ServerPlaybackEvent {
-                event_type: ServerPlaybackEventType::Stop,
-                position_ms: if self.started { p.reached_ms().max(pos) } else { 0 },
-                is_paused: p.paused,
-            });
-        }
-        if !self.started {
-            self.started = true;
-            self.paused = p.paused;
-            self.last_report_at = Some(at);
-            self.last_position_ms = pos;
-            return Some(ServerPlaybackEvent {
-                event_type: ServerPlaybackEventType::Start,
-                position_ms: pos,
-                is_paused: p.paused,
-            });
-        }
-        if p.paused != self.paused {
-            self.paused = p.paused;
-            self.last_report_at = Some(at);
-            self.last_position_ms = pos;
-            return Some(ServerPlaybackEvent {
-                event_type: if p.paused {
-                    ServerPlaybackEventType::Pause
-                } else {
-                    ServerPlaybackEventType::Resume
-                },
-                position_ms: pos,
-                is_paused: p.paused,
-            });
-        }
-        let elapsed = self
-            .last_report_at
-            .map_or(SERVER_PROGRESS_INTERVAL, |last| at.saturating_duration_since(last));
-        let jumped = (pos - self.last_position_ms).abs() >= SERVER_SEEK_THRESHOLD_MS && elapsed >= SERVER_SEEK_MIN_GAP;
-        if elapsed >= SERVER_PROGRESS_INTERVAL || jumped {
-            self.last_report_at = Some(at);
-            self.last_position_ms = pos;
-            return Some(ServerPlaybackEvent {
-                event_type: ServerPlaybackEventType::Progress,
-                position_ms: pos,
-                is_paused: p.paused,
-            });
-        }
-        None
-    }
-
-    fn close(&mut self, pos_ms: i64, paused: bool) -> Option<ServerPlaybackEvent> {
+    fn observe(&mut self, p: &PlayerPlaybackSnapshot, shown: bool, now: Instant) {
+        use ServerPlaybackEventType::*;
         if self.stopped {
-            return None;
+            return;
+        }
+        let previous = self.position_ms;
+        if shown || self.last_report.is_some() && p.has_played {
+            self.position_ms = p.reached_ms().max(0);
+        }
+        if p.ended {
+            self.stop();
+            return;
+        }
+        if !shown {
+            return;
+        }
+        let event_type = match self.last_report {
+            None => Start,
+            Some(_) if p.paused != self.paused => {
+                if p.paused {
+                    Pause
+                } else {
+                    Resume
+                }
+            }
+            Some(last) => {
+                let elapsed = now.saturating_duration_since(last);
+                let seek = self.position_ms.abs_diff(previous) >= 5_000 && elapsed >= Duration::from_secs(1);
+                if !seek && elapsed < Duration::from_secs(15) {
+                    return;
+                }
+                Progress
+            }
+        };
+        // One producer. Leave a slot for Stop even if a slow server falls behind.
+        if self.events.capacity() > 1
+            && self
+                .events
+                .try_send(ServerPlaybackEvent {
+                    event_type,
+                    position_ms: self.position_ms,
+                    is_paused: p.paused,
+                })
+                .is_ok()
+        {
+            self.last_report = Some(now);
+            self.paused = p.paused;
+        }
+    }
+
+    fn stop(&mut self) {
+        if !self.stopped && (self.cleanup || self.last_report.is_some()) {
+            let _ = self.events.try_send(ServerPlaybackEvent {
+                event_type: ServerPlaybackEventType::Stop,
+                position_ms: self.position_ms,
+                is_paused: self.paused,
+            });
         }
         self.stopped = true;
-        (self.started || self.transcoding).then_some(ServerPlaybackEvent {
-            event_type: ServerPlaybackEventType::Stop,
-            position_ms: if self.started { pos_ms.max(0) } else { 0 },
-            is_paused: paused,
-        })
     }
 }
 
-/// Active media server session watcher used during GPUI playback.
-pub(crate) struct ServerWatcher {
-    lease: Option<relay::Lease>,
-    connection_id: String,
-    subtitles: Vec<StreamSubtitle>,
-    supports_transcoding: bool,
-    play_method: ServerPlayMethod,
-    monitor: Arc<Mutex<ServerMonitor>>,
-    last_snapshot: Arc<Mutex<(i64, bool)>>,
-    events: Option<tokio::sync::mpsc::UnboundedSender<ServerPlaybackEvent>>,
-    work: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl ServerWatcher {
-    pub(crate) fn connection_id(&self) -> &str {
-        &self.connection_id
-    }
-
-    #[cfg(test)]
-    pub(crate) fn url(&self) -> &str {
-        self.lease.as_ref().map_or("", relay::Lease::url)
-    }
-
-    pub(crate) fn subtitles(&self) -> &[StreamSubtitle] {
-        &self.subtitles
-    }
-
-    pub(crate) fn can_fallback_to_transcode(&self) -> bool {
-        self.supports_transcoding && self.play_method == ServerPlayMethod::DirectPlay
-    }
-
-    pub(crate) fn observe(&self, p: &PlayerPlaybackSnapshot, shown: bool, closing: bool) {
-        if shown {
-            *self
-                .last_snapshot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = (p.position_ms.max(0), p.paused);
-        }
-        let mut monitor = self
-            .monitor
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(event) = monitor.observe(p, shown, Instant::now())
-            && let Some(tx) = &self.events
-        {
-            let _ = tx.send(event);
-        }
-        if closing {
-            let (pos, paused) = *self
-                .last_snapshot
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(stop) = monitor.close(pos, paused)
-                && let Some(tx) = &self.events
-            {
-                let _ = tx.send(stop);
-            }
-        }
-    }
-
-    fn send_stop(&mut self) {
-        let Some(tx) = &self.events else { return };
-        let (pos, paused) = *self
-            .last_snapshot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut monitor = self
-            .monitor
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(stop) = monitor.close(pos, paused) {
-            let _ = tx.send(stop);
-        }
-    }
-
-    /// Stops streaming upstream media immediately and flushes queued server lifecycle reports.
-    pub(crate) fn finish(mut self) -> tokio::task::JoinHandle<()> {
-        drop(self.lease.take());
-        self.send_stop();
-        drop(self.events.take());
-        self.work.take().unwrap_or_else(|| tokio::spawn(async {}))
-    }
-}
-
-impl Drop for ServerWatcher {
+impl Drop for ServerMonitor {
     fn drop(&mut self) {
-        self.send_stop();
-        drop(self.events.take());
+        self.stop();
     }
 }
 
@@ -1357,7 +1212,8 @@ pub(crate) mod tests {
             .unwrap()
             .with_local_target_guard(guard)
             .unwrap()
-            .with_request_resolver(resolver),
+            .with_request_resolver(resolver)
+            .unwrap(),
         );
         let plex_conn: ServerConnection = serde_json::from_value(json!({
             "id": "plex-c1",
@@ -1435,12 +1291,12 @@ pub(crate) mod tests {
         let source = &sources[0];
         assert!(data.engines.can_play(source));
         assert!(
-            data.prepare_playback(source, "foreign-title", &meta.id, None, None)
+            data.prepare_playback(source, "foreign-title", &meta.id, None, None, false)
                 .await
                 .is_err()
         );
         let prepared = data
-            .prepare_playback(source, &meta.id, &meta.id, None, None)
+            .prepare_playback(source, &meta.id, &meta.id, None, None, false)
             .await
             .unwrap();
         assert!(prepared.server.is_some() && prepared.headers.is_empty() && !prepared.url.contains(TOKEN));
@@ -1481,7 +1337,7 @@ pub(crate) mod tests {
         let secret = format!("{PREFIX}credential.{credential}");
         assert!(data.db.get_setting(&secret).unwrap().is_none());
         assert!(
-            data.prepare_playback(source, &meta.id, &meta.id, None, None)
+            data.prepare_playback(source, &meta.id, &meta.id, None, None, false)
                 .await
                 .is_err()
         );
@@ -1590,68 +1446,98 @@ pub(crate) mod tests {
 
     #[test]
     fn server_monitor_emits_start_pause_resume_progress_and_stop_once() {
-        let mut monitor = ServerMonitor::new(false);
-        let t0 = Instant::now();
-        let snap = |pos_ms: i64, paused: bool, ended: bool| PlayerPlaybackSnapshot {
-            position_ms: pos_ms,
-            duration_ms: 120_000,
-            paused,
-            ended,
+        use ServerPlaybackEventType::*;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let mut monitor = ServerMonitor::new(tx, false);
+        let start = Instant::now();
+        let mut p = PlayerPlaybackSnapshot {
+            paused: false,
             has_played: true,
             ..Default::default()
         };
+        monitor.observe(&p, false, start);
+        assert!(rx.try_recv().is_err());
+        for second in 0..=15 {
+            p.position_ms = second * 1000;
+            monitor.observe(&p, true, start + Duration::from_secs(second as u64));
+        }
+        assert_eq!(rx.try_recv().unwrap().event_type, Start);
+        let progress = rx.try_recv().unwrap();
+        assert_eq!((progress.event_type, progress.position_ms), (Progress, 15_000));
+        p.paused = true;
+        monitor.observe(&p, true, start + Duration::from_secs(16));
+        p.paused = false;
+        monitor.observe(&p, true, start + Duration::from_secs(17));
+        assert_eq!(rx.try_recv().unwrap().event_type, Pause);
+        assert_eq!(rx.try_recv().unwrap().event_type, Resume);
+        p.position_ms = 80_000;
+        monitor.observe(&p, true, start + Duration::from_secs(18));
+        assert_eq!(rx.try_recv().unwrap().event_type, Progress);
+        p.unlanded_seek_from_ms = Some(81_000);
+        p.position_ms = 99_000;
+        p.ended = true;
+        monitor.observe(&p, false, start + Duration::from_secs(19));
+        drop(monitor);
+        let stop = rx.try_recv().unwrap();
+        assert_eq!((stop.event_type, stop.position_ms), (Stop, 81_000));
+        assert!(rx.try_recv().is_err());
+    }
 
-        // Before video frame renders, nothing is reported.
-        assert!(monitor.observe(&snap(0, false, false), false, t0).is_none());
-
-        // First visible frame triggers Start.
-        let start = monitor.observe(&snap(1_000, false, false), true, t0).unwrap();
-        assert_eq!(start.event_type, ServerPlaybackEventType::Start);
-        assert_eq!(start.position_ms, 1_000);
-        assert!(!start.is_paused);
-
-        // Short unchanged polling interval produces no noise.
-        assert!(
-            monitor
-                .observe(&snap(2_000, false, false), true, t0 + Duration::from_secs(2))
-                .is_none()
-        );
-
-        // Pause and resume report exact transitions.
-        let paused = monitor
-            .observe(&snap(2_500, true, false), true, t0 + Duration::from_secs(3))
-            .unwrap();
-        assert_eq!(paused.event_type, ServerPlaybackEventType::Pause);
-        assert!(paused.is_paused);
-
-        let resumed = monitor
-            .observe(&snap(2_500, false, false), true, t0 + Duration::from_secs(4))
-            .unwrap();
-        assert_eq!(resumed.event_type, ServerPlaybackEventType::Resume);
-        assert!(!resumed.is_paused);
-
-        // Heartbeat interval triggers Progress.
-        let progress = monitor
-            .observe(&snap(17_500, false, false), true, t0 + Duration::from_secs(19))
-            .unwrap();
-        assert_eq!(progress.event_type, ServerPlaybackEventType::Progress);
-        assert_eq!(progress.position_ms, 17_500);
-
-        // Explicit close reports Stop once.
-        let stop = monitor.close(18_000, false).unwrap();
-        assert_eq!(stop.event_type, ServerPlaybackEventType::Stop);
-        assert_eq!(stop.position_ms, 18_000);
-        assert!(monitor.close(18_000, false).is_none());
-
-        // Aborting a transcode session before first rendered frame still emits Stop cleanly.
-        let mut transcode_abort = ServerMonitor::new(true);
-        let aborted = transcode_abort.close(9_000, false).unwrap();
-        assert_eq!(aborted.event_type, ServerPlaybackEventType::Stop);
-        assert_eq!(aborted.position_ms, 0);
+    #[test]
+    fn discarded_sessions_and_slow_servers_still_get_one_stop() {
+        use ServerPlaybackEventType::*;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        drop(ServerMonitor::new(tx.clone(), false));
+        assert!(rx.try_recv().is_err());
+        drop(ServerMonitor::new(tx.clone(), true));
+        assert_eq!(rx.try_recv().unwrap().event_type, Stop);
+        let mut monitor = ServerMonitor::new(tx, true);
+        let mut p = PlayerPlaybackSnapshot::default();
+        monitor.observe(&p, true, Instant::now());
+        p.paused = !p.paused;
+        p.position_ms = 20_000;
+        monitor.observe(&p, true, Instant::now());
+        drop(monitor);
+        assert_eq!(rx.try_recv().unwrap().event_type, Start);
+        let stop = rx.try_recv().unwrap();
+        assert_eq!((stop.event_type, stop.position_ms), (Stop, 20_000));
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
     async fn plex_transcode_fallback_negotiates_hls_streams_subtitles_and_reports_lifecycle() {
+        check_plex_transcode(None).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg and libmpv"]
+    async fn real_desktop_media_server_plex_hls_decodes_extensionless_segments() {
+        #[cfg(target_os = "linux")]
+        nuvio_player::mpv_ffi::init_linux_locale();
+        let clip = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=160x90:rate=12",
+                "-t",
+                "4",
+                "-c:v",
+                "mpeg2video",
+                "-f",
+                "mpegts",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(clip.status.success());
+        check_plex_transcode(Some(clip.stdout)).await;
+    }
+
+    async fn check_plex_transcode(clip: Option<Vec<u8>>) {
+        let decode = clip.is_some();
         let _turn = TURN.lock().await;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -1710,7 +1596,7 @@ pub(crate) mod tests {
             })
             .to_string();
             let direct_mkv: &[u8] = b"\x1A\x45\xDF\xA3direct-mkv-payload";
-            let ts_seg: &[u8] = b"\x47\x40\x00\x10synthetic-ts-segment";
+            let ts_seg = clip.as_deref().unwrap_or(b"\x47\x40\x00\x10synthetic-ts-segment");
             let subtitle_srt: &[u8] = b"1\n00:00:01,000 --> 00:00:03,000\nRelayed subtitle\n";
 
             while !stop.load(Ordering::Relaxed) {
@@ -1746,7 +1632,10 @@ pub(crate) mod tests {
                     }
                 }
                 if !has_token {
-                    let _ = write!(stream, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
                     continue;
                 }
                 match path {
@@ -1775,7 +1664,10 @@ pub(crate) mod tests {
                         );
                     }
                     "/video/:/transcode/universal/start.m3u8" => {
-                        assert!(has_profile_extra, "Plex transcode must receive profile extra header");
+                        assert!(
+                            has_profile_extra,
+                            "Plex transcode must receive profile extra header"
+                        );
                         let m3u8 = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000\n/video/:/transcode/universal/session/s1/base/index.m3u8\n";
                         let _ = write!(
                             stream,
@@ -1784,14 +1676,15 @@ pub(crate) mod tests {
                         );
                     }
                     "/video/:/transcode/universal/session/s1/base/index.m3u8" => {
-                        let m3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\n/video/:/transcode/universal/session/s1/base/00000.ts\n#EXT-X-ENDLIST\n";
+                        let m3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\n/video/:/transcode/universal/session/s1/base/00000?key=private\n#EXT-X-ENDLIST\n";
                         let _ = write!(
                             stream,
                             "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{m3u8}",
                             m3u8.len()
                         );
                     }
-                    "/video/:/transcode/universal/session/s1/base/00000.ts" => {
+                    "/video/:/transcode/universal/session/s1/base/00000" => {
+                        assert_eq!(parsed.query(), Some("key=private"));
                         let _ = write!(
                             stream,
                             "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -1819,14 +1712,23 @@ pub(crate) mod tests {
                             .map(|(_, v)| v.into_owned())
                             .unwrap_or_default();
                         recorded_timeline.lock().unwrap().push((state, time));
-                        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
                     }
                     "/video/:/transcode/universal/stop" => {
                         stops.fetch_add(1, Ordering::Relaxed);
-                        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
                     }
                     _ => {
-                        let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
                     }
                 }
             }
@@ -1852,43 +1754,65 @@ pub(crate) mod tests {
         data.seed_servers(&[plex_conn], TOKEN);
 
         let details = data.media_server_details("plex-c1", "10").await.unwrap();
-        let (rows, _) = data.streams(&Arc::new(details.clone()), &details.id).await.unwrap();
+        let (rows, _) = data
+            .streams(&Arc::new(details.clone()), &details.id)
+            .await
+            .unwrap();
         let row = &rows[0];
 
         // 1) Initial playback negotiates DirectPlay with transcode fallback still available.
-        let mut first = data
-            .prepare_playback(row, &details.id, &details.id, None, None)
+        let first = data
+            .prepare_media_server(row, &details.id, &details.id, false)
             .await
             .unwrap();
-        let first_server = first.server.take().unwrap();
-        assert_eq!(first_server.play_method(), ServerPlayMethod::DirectPlay);
-        assert!(first_server.can_fallback_to_transcode());
-        drop(first_server);
+        assert!(first.can_transcode);
+        first.finish().await.unwrap();
 
-        // 2) Simulating DirectPlay failure triggers transcode request for that row.
-        assert!(data.request_server_transcode(row));
-        let mut retried = data
-            .prepare_playback(row, &details.id, &details.id, None, None)
+        // 2) A retry requests transcoding only for this attempt.
+        let mut watcher = data
+            .prepare_media_server(row, &details.id, &details.id, true)
             .await
             .unwrap();
-        let transcode_server = retried.server.take().unwrap();
-        assert_eq!(transcode_server.play_method(), ServerPlayMethod::Transcode);
-        assert!(!transcode_server.can_fallback_to_transcode());
-        assert!(!transcode_server.url().contains(TOKEN));
+        assert!(!watcher.can_transcode);
+        assert!(!watcher.lease.url().contains(TOKEN));
 
         // 3) HLS master, media playlist, segment, and external subtitles all relay cleanly over loopback.
         let client = nuvio_net::HttpClient::new(nuvio_net::NetConfig::default()).unwrap();
-        let master = String::from_utf8(client.get_binary(transcode_server.url(), &[]).await.unwrap().bytes).unwrap();
+        let master =
+            String::from_utf8(client.get_binary(watcher.lease.url(), &[]).await.unwrap().bytes).unwrap();
         let variant_url = master.lines().find(|l| l.starts_with("http://")).unwrap();
         let variant = String::from_utf8(client.get_binary(variant_url, &[]).await.unwrap().bytes).unwrap();
         let seg_url = variant.lines().find(|l| l.starts_with("http://")).unwrap();
-        let seg_bytes = client.get_binary(seg_url, &[]).await.unwrap().bytes;
-        assert_eq!(&seg_bytes[..4], b"\x47\x40\x00\x10");
+        assert!(seg_url.ends_with(".ts") && !seg_url.contains("private"));
+        if decode {
+            let (decoder, mut updates) = crate::player::open_config(nuvio_core::PlayerInitConfig {
+                source_url: watcher.lease.url().into(),
+                decoder_priority: nuvio_core::DecoderPriority::Software,
+                ..Default::default()
+            })
+            .unwrap();
+            let state = tokio::time::timeout(
+                Duration::from_secs(10),
+                updates.wait_for(|o| o.error.is_some() || o.frame.is_some() && o.playback.position_ms >= 500),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(state.error.is_none(), "HLS playback failed: {:?}", state.error);
+            drop(state);
+            drop(decoder);
+        } else {
+            let seg = client.get_binary(seg_url, &[]).await.unwrap().bytes;
+            assert_eq!(seg[0], 0x47);
+        }
 
-        let watcher = data.watch_server_playback(transcode_server);
-        assert_eq!(watcher.subtitles().len(), 1);
-        assert!(watcher.subtitles()[0].headers.is_none());
-        let sub_bytes = client.get_binary(&watcher.subtitles()[0].url, &[]).await.unwrap().bytes;
+        assert_eq!(watcher.lease.subtitles().len(), 1);
+        assert!(watcher.lease.subtitles()[0].headers.is_none());
+        let sub_bytes = client
+            .get_binary(&watcher.lease.subtitles()[0].url, &[])
+            .await
+            .unwrap()
+            .bytes;
         let sub_text = String::from_utf8(sub_bytes).unwrap();
         assert!(sub_text.contains("Relayed subtitle"));
 
@@ -1935,7 +1859,7 @@ pub(crate) mod tests {
                 ..Default::default()
             },
             true,
-            true,
+            false,
         );
         watcher.finish().await.unwrap();
 
@@ -1947,6 +1871,19 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(states, vec!["playing", "paused", "playing", "stopped"]);
         assert_eq!(transcode_stops.load(Ordering::Relaxed), 1);
+        assert_eq!(timeline_events.lock().unwrap().last().unwrap().1, "5000");
+        let next = data
+            .prepare_media_server(row, &details.id, &details.id, false)
+            .await
+            .unwrap();
+        assert!(next.can_transcode);
+        next.finish().await.unwrap();
+        let abandoned = data
+            .prepare_media_server(row, &details.id, &details.id, true)
+            .await
+            .unwrap();
+        abandoned.finish().await.unwrap();
+        assert_eq!(transcode_stops.load(Ordering::Relaxed), 2);
 
         end.store(true, Ordering::Relaxed);
         worker.join().unwrap();

@@ -23,7 +23,8 @@ Without an argument the normal app opens; **Settings → Player → Open local v
   sudo apt install build-essential cmake pkg-config libasound2-dev libfontconfig1-dev libglib2.0-dev libdbus-1-dev libxkbcommon-x11-dev \
     libwayland-dev libx11-dev libxcb1-dev libssl-dev libudev-dev libmpv2
   ```
-  Use a system with functioning Vulkan or OpenGL drivers.
+  Use a system with functioning Vulkan or OpenGL drivers. Install `fonts-noto-color-emoji` for
+  colour emoji in stream labels if your desktop does not already provide Noto Color Emoji.
 - **Windows** needs MSVC build tools and the Windows SDK with `fxc.exe`. Put the trusted `libmpv-2.dll` and its runtime dependencies beside the executable in `target/debug/`.
 - **macOS** needs the Xcode command line tools. Install mpv with Homebrew or stage `libmpv.2.dylib` with its dependencies beside the executable. GPUI compiles Metal shaders at runtime.
 
