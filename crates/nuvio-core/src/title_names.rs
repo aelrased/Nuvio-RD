@@ -262,6 +262,93 @@ pub fn original_title_forms(original: &str) -> Vec<String> {
     out
 }
 
+/// One Latin spelling of an Arabic transliteration word in the forms releases usually use:
+/// Arabizi `3` becomes `a` (3arosa → arosa), doubled consonants fold (Aroussa → Arousa), and a
+/// short `o` is written `ou` (arosa → arousa). The canonical form is only a search/match alias.
+fn canonical_transliteration_word(word: &str) -> String {
+    let mut replaced = String::with_capacity(word.len());
+    for c in word.chars() {
+        if c == '3' {
+            replaced.push('a');
+        } else {
+            replaced.push(c);
+        }
+    }
+    let mut collapsed = String::with_capacity(replaced.len());
+    for c in replaced.chars() {
+        if c.is_ascii_alphabetic() && collapsed.chars().last() == Some(c) {
+            continue;
+        }
+        collapsed.push(c);
+    }
+    if collapsed.contains('o') && !collapsed.contains("ou") {
+        collapsed.replace('o', "ou")
+    } else {
+        collapsed
+    }
+}
+
+/// Other Latin spellings of an Arabic work's TMDB/elCinema transliteration (`Abu Al-Aroussa`,
+/// `Abu El 3arosa`): the usual Abu/Abo and Al/El swaps around the canonical stem spelling
+/// (`abu al arousa`, `abo el arousa`, ...). Empty for ordinary translated titles that carry none
+/// of those transliteration markers, so unrelated English names are not turned into queries.
+pub fn latin_transliteration_variants(value: &str) -> Vec<String> {
+    let tokens: Vec<String> = value
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if tokens.len() < 2 {
+        return Vec::new();
+    }
+    let is_prefix = |word: &str| matches!(word, "abu" | "abo" | "abou");
+    let is_article = |word: &str| matches!(word, "al" | "el");
+    let has_prefix = is_prefix(&tokens[0]);
+    let has_leading_article = is_article(&tokens[0]);
+    if !has_prefix && !has_leading_article {
+        return Vec::new();
+    }
+    let mut index = 0usize;
+    let prefixes: Vec<Option<&str>> = if has_prefix {
+        index = 1;
+        vec![Some("abu"), Some("abo")]
+    } else {
+        vec![None]
+    };
+    let articles: Vec<Option<&str>> = if tokens.get(index).is_some_and(|word| is_article(word)) {
+        index += 1;
+        vec![Some("al"), Some("el")]
+    } else {
+        vec![None]
+    };
+    if index >= tokens.len() {
+        return Vec::new();
+    }
+    let stem = tokens[index..]
+        .iter()
+        .map(|word| canonical_transliteration_word(word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out: Vec<String> = Vec::new();
+    for prefix in &prefixes {
+        for article in &articles {
+            let mut words: Vec<&str> = Vec::new();
+            if let Some(prefix) = prefix {
+                words.push(prefix);
+            }
+            if let Some(article) = article {
+                words.push(article);
+            }
+            words.push(&stem);
+            let candidate = words.join(" ");
+            if !out.contains(&candidate) {
+                out.push(candidate);
+            }
+        }
+    }
+    out
+}
+
 fn strip_html_tags(raw: &str) -> String {
     static TAG_RE: OnceLock<Regex> = OnceLock::new();
     let re = TAG_RE.get_or_init(|| Regex::new(r"(?is)<[^>]+>").expect("tag regex"));
@@ -1546,6 +1633,19 @@ mod tests {
         assert!(variants.contains(&"AlHbalawl".to_string()));
         assert!(variants.contains(&"Al-Hb-alawl".to_string()));
         assert!(franco_variants("Plain English").is_empty());
+    }
+
+    #[test]
+    fn latin_transliterations_cover_release_spellings() {
+        let expected = ["abu al arousa", "abu el arousa", "abo al arousa", "abo el arousa"];
+        for alias in ["Abu Al-Aroussa", "Abu El 3arosa", "Abo El Arousa"] {
+            let variants = latin_transliteration_variants(alias);
+            for spelling in expected {
+                assert!(variants.contains(&spelling.to_string()), "{alias}: {variants:?}");
+            }
+        }
+        assert!(latin_transliteration_variants("Father of the Bride").is_empty());
+        assert!(latin_transliteration_variants("Alias One").is_empty());
     }
 
     #[test]

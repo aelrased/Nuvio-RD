@@ -700,17 +700,28 @@ async fn enrich_title_metadata(
         .map(title_names::original_title_forms)
         .unwrap_or_default();
     let explicit = title_search::merge_aliases(&base, &original_forms, &tmdb_names, &el_names, 6);
+    // Spelling variants of TMDB/elCinema transliterations (for example Abu Al-Aroussa ->
+    // Abu Al Arousa, Abo El Arousa) are searched first so indexers whose releases use another
+    // spelling of the same Arabic name return their sources too.
+    let mut transliterated: Vec<String> = Vec::new();
+    for value in explicit.iter().chain(meta.other_titles.iter().flatten()) {
+        for variant in title_names::latin_transliteration_variants(value) {
+            if !transliterated.contains(&variant) {
+                transliterated.push(variant);
+            }
+        }
+    }
     let mut aliases: Vec<String> = Vec::new();
     let mut push = |value: &str| {
         let value = value.trim();
-        if value.is_empty()
-            || value == base.trim()
-            || aliases.iter().any(|existing| existing == value)
-        {
+        if value.is_empty() || value == base.trim() || aliases.iter().any(|existing| existing == value) {
             return;
         }
         aliases.push(value.to_string());
     };
+    for value in &transliterated {
+        push(value);
+    }
     for value in &explicit {
         push(value);
     }

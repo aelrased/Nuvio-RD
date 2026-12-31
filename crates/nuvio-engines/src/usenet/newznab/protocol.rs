@@ -1664,6 +1664,15 @@ mod tests {
         );
         assert_eq!(query_parameter(&url, "offset").as_deref(), Some("100"));
         assert!(!is_id_search(&url));
+        let general = search_url_general(&indexer(), &show, &text_caps, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            query_parameter(&general, "q").as_deref(),
+            Some("Marvels Daredevil S01E02")
+        );
+        // General title search leaves out `cat`: aggregators file some series elsewhere.
+        assert_eq!(query_parameter(&general, "cat"), None);
         // Season-wide text searches are too broad to share.
         assert!(
             search_url(&indexer(), &show, &text_caps, 0, true)
@@ -1746,6 +1755,42 @@ mod tests {
             true,
             false
         ));
+    }
+
+    #[test]
+    fn transliterated_aliases_match_the_release_spellings_without_other_series() {
+        let show = UsenetSearchRequest {
+            title: Some("Father of the Bride".into()),
+            original_title: Some("أبو العروسة".into()),
+            other_titles: Some(vec![
+                "Abu El 3arosa".into(),
+                "Abu Al-Aroussa".into(),
+                "abu al arousa".into(),
+                "abu el arousa".into(),
+                "abo al arousa".into(),
+                "abo el arousa".into(),
+            ]),
+            season: Some(1),
+            episode: Some(2),
+            series: true,
+            ..Default::default()
+        };
+        for title in [
+            "Abu.Al.Arousa.S01E02.1080p.DP.WEB-DL.AAC2.0.H.264-POWER.mkv",
+            "Abu.Al.Arousa.S01E02.1080p.STARZ.WEB-DL.AAC2.0.H.264-POWER.mkv",
+            "Abo.El.Arousa.S01E02.1080p.YANGO.WEB-DL.AAC2.0.H.264-POWER.mkv",
+            "Abo.Al.Arousa.S01E02.1080p.WCHT.WEB-DL.AAC2.0.H.264-POWER.mkv",
+            "Abo.Al.Arousa.S01E02.1080p.OSN.WEB-DL-FuturePirates.mkv",
+            "Father.Of.The.Bride.S01E02.x265.HEVC-Normalkim.mkv",
+        ] {
+            assert!(matches(&release(title), &show, false, false), "{title}");
+        }
+        for title in [
+            "Matloob.Arousa.S01E02.720p.WCHT.WEB-DL.AAC2.0.H.264-POWER.mkv",
+            "Bharosa.Pyar.Tera.S01E02.1080p.VIU.WEB-DL.AAC2.0.H.264-POWER.mkv",
+        ] {
+            assert!(!matches(&release(title), &show, false, false), "{title}");
+        }
     }
 
     #[test]

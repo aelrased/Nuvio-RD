@@ -640,47 +640,53 @@ impl BuiltInUsenetService {
             .map(move |attempt| {
                 let original_url = original_url.clone();
                 async move {
-                    let mut local: Vec<UsenetRelease> = Vec::new();
-                    let attempt_url = match protocol::search_url(indexer, &attempt, caps, 0, false) {
-                        Ok(Some(attempt_url)) => Some(attempt_url),
-                        _ => None,
-                    };
-                    if attempt_url
-                        .filter(|attempt_url| *attempt_url != original_url)
-                        .is_some()
-                    {
+                    let direct_url = protocol::search_url(indexer, &attempt, caps, 0, false)
+                        .ok()
+                        .flatten()
+                        .filter(|attempt_url| *attempt_url != original_url);
+                    let general_url = protocol::search_url_general(indexer, &attempt, caps, 0)
+                        .ok()
+                        .flatten();
+                    let direct = async {
+                        let Some(_) = direct_url else {
+                            return (Vec::new(), None);
+                        };
                         match self.client.search(indexer, &attempt, caps, results).await {
                             Ok(found) => {
-                                local.extend(match check {
+                                let kept = match check {
                                     Some(check) => check(found),
                                     None => found,
-                                });
+                                };
+                                (kept, None)
                             }
-                            Err(error @ NewznabError::Cooldown(_)) => {
-                                return (local, Some(error));
-                            }
-                            // The first search succeeded; a failed later attempt only means nothing more was found.
-                            Err(_) => {}
+                            Err(error @ NewznabError::Cooldown(_)) => (Vec::new(), Some(error)),
+                            // The first search succeeded; a failed later attempt only means nothing
+                            // more was found.
+                            Err(_) => (Vec::new(), None),
                         }
-                    }
-                    if matches!(
-                        protocol::search_url_general(indexer, &attempt, caps, 0),
-                        Ok(Some(_))
-                    ) {
+                    };
+                    let general = async {
+                        let Some(_) = general_url else {
+                            return (Vec::new(), None);
+                        };
                         match self.client.search_general(indexer, &attempt, caps, results).await {
                             Ok(found) => {
-                                local.extend(match check {
+                                let kept = match check {
                                     Some(check) => check(found),
                                     None => found,
-                                });
+                                };
+                                (kept, None)
                             }
-                            Err(error @ NewznabError::Cooldown(_)) => {
-                                return (local, Some(error));
-                            }
-                            Err(_) => {}
+                            Err(error @ NewznabError::Cooldown(_)) => (Vec::new(), Some(error)),
+                            Err(_) => (Vec::new(), None),
                         }
+                    };
+                    let ((mut local, mut error), (more, more_error)) = tokio::join!(direct, general);
+                    local.extend(more);
+                    if error.is_none() {
+                        error = more_error;
                     }
-                    (local, None)
+                    (local, error)
                 }
             })
             .buffer_unordered(MAX_TITLE_SEARCHES)
