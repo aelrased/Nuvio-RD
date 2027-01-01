@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Observe one additional genuine state after the existing trusted strict run.
 set -euo pipefail
-[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == haaihond/NuvioDesktop-rs && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+[[ "${GITHUB_ACTIONS:-}" == true && ( "${GITHUB_REPOSITORY:-}" == haaihond/NuvioDesktop-rs || "${GITHUB_REPOSITORY:-}" == aelrased/Nuvio-RD ) && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 : "${RUNNER_TEMP:?dedicated runner required}"
 base=$(realpath -e "$RUNNER_TEMP")
 repo=$(pwd -P)

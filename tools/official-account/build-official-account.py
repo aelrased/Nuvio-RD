@@ -16,6 +16,11 @@ KEY_NAME = "NUVIO_CLOUD_PUBLISHABLE_KEY"
 URL_NAME = "NUVIO_CLOUD_URL"
 MAX_BYTES = 65536
 KEY = re.compile(r"sb_publishable_[A-Za-z0-9_-]+\Z", re.ASCII)
+# Only report setting names. All of these values are public once the app ships.
+OPTIONAL_SETTINGS = (
+    "TRAKT_CLIENT_ID", "TRAKT_REDIRECT_URI", "SIMKL_CLIENT_ID", "MDBLIST_CLIENT_ID",
+    "PREMIUMIZE_CLIENT_ID", "IMDB_RATINGS_API_BASE_URL", "TMDB_API_KEY",
+)
 TARGETS = {
     ("win32", "Windows", "X64"): "x86_64-pc-windows-msvc",
     ("linux", "Linux", "X64"): "x86_64-unknown-linux-gnu",
@@ -77,7 +82,7 @@ def main(profile="release"):
         raise Refused("unknown build profile")
     runner = (sys.platform, os.environ.get("RUNNER_OS"), os.environ.get("RUNNER_ARCH"))
     triple = TARGETS.get(runner)
-    if (os.environ.get("GITHUB_REPOSITORY") != "haaihond/NuvioDesktop-rs"
+    if (os.environ.get("GITHUB_REPOSITORY") not in ("haaihond/NuvioDesktop-rs", "aelrased/Nuvio-RD")
             or os.environ.get("GITHUB_REF") != "refs/heads/main"
             or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or not triple or os.environ.get("TARGET") != triple):
@@ -91,6 +96,11 @@ def main(profile="release"):
     url,key=receive()
     print("Approved public operator config blob and client key type verified.",flush=True)
     env=os.environ.copy()
+    for name in OPTIONAL_SETTINGS:
+        value = env.pop(name, "").strip()
+        if value:
+            env[name] = value
+        print(f"{name}: {'configured' if value else 'unset'}", flush=True)
     env.update(SUPABASE_URL=url,SUPABASE_ANON_KEY=key,SUPABASE_FALLBACK_URL="")
     # Do not place public config in runner files, GitHub env, workflow outputs,
     # command line or logs. It enters the reviewed compiler process only.

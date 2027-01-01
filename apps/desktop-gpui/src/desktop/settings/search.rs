@@ -461,11 +461,20 @@ impl Entry {
 /// What there is to find, in the interface's language.
 fn entries(
     account: bool,
+    registered: bool,
     usenet: bool,
     say: impl Fn(&'static str) -> &'static str,
 ) -> impl Iterator<Item = Entry> {
     let (_, _, page, category) = Advanced.page();
     let (page, category) = (say(page), say(category));
+    let picker = registered.then(|| Entry {
+        place: Advanced,
+        title: system::FAST_PICKER.to_owned(),
+        about: system::FAST_PICKER_ABOUT.to_owned(),
+        page,
+        category,
+        section: say("settings_advanced_section_startup"),
+    });
     let cache = performance::search(account).map(move |title| Entry {
         place: Advanced,
         title: title.to_owned(),
@@ -500,6 +509,7 @@ fn entries(
                 }
             })
         })
+        .chain(picker)
         .chain(cache)
 }
 fn found(query: &str, entries: impl Iterator<Item = Entry>) -> Vec<Entry> {
@@ -510,11 +520,12 @@ fn found(query: &str, entries: impl Iterator<Item = Entry>) -> Vec<Entry> {
 
 pub(super) fn results(query: &str, a: &Desktop, cx: &Context<super::Player>) -> Div {
     let account = matches!(a.host, Some(Host::Cloud(..)));
+    let registered = matches!(&a.host, Some(Host::Cloud(accounts, _)) if accounts.has_registered_session());
     let usenet = a
         .data
         .as_ref()
         .is_some_and(|data| data.engines.usenet.installed());
-    let found = found(query, entries(account, usenet, |key| say(cx, key)));
+    let found = found(query, entries(account, registered, usenet, |key| say(cx, key)));
     let results = titled(say(cx, "settings_search_results_section"));
     if found.is_empty() {
         let none = words(16., 24.)
@@ -601,7 +612,7 @@ mod tests {
 
     /// The names of the texts say enough about them.
     fn hits(query: &str, account: bool) -> Vec<Place> {
-        let found = found(query, entries(account, true, |key| key));
+        let found = found(query, entries(account, account, true, |key| key));
         found.into_iter().map(|entry| entry.place).collect()
     }
 
@@ -630,6 +641,8 @@ mod tests {
 
     #[test]
     fn what_needs_an_account_is_found_with_one() {
+        assert_eq!(hits("fast profile picker", true), [Advanced]);
+        assert!(found("fast profile picker", entries(true, false, true, |key| key)).is_empty());
         assert_eq!(hits("switch_profile", true), [SwitchProfile]);
         assert!(hits("switch_profile", false).is_empty());
         assert!(hits("sign_out", false).is_empty());
@@ -638,7 +651,7 @@ mod tests {
     #[test]
     fn a_setting_without_a_text_says_where_it_is() {
         let about = |query: &str| {
-            let mut found = found(query, entries(true, true, |key| key));
+            let mut found = found(query, entries(true, true, true, |key| key));
             found.remove(0).described()
         };
         assert_eq!(

@@ -36,6 +36,12 @@ A gamepad works on Linux and Windows unless it is turned off in the settings, an
 while the main window is in front. The arrows and Tab lead through the pages too. No real
 gamepad was used in the tests.
 
+## Fast profile picker
+
+For a signed-in account, enable **Settings → Advanced → Startup → Fast profile picker** to see saved profile names and initials while Nuvio checks your account. This is off by default. Anyone opening the app on this device can see those names before sign-in is confirmed. Signing out clears the setting.
+
+Select a profile to queue it, or select it again to cancel. Nuvio checks that the same profile still exists and asks for its current PIN if needed. If the server cannot confirm the list, choose again when the normal picker appears. A first sign-in needs to load the list once. Automatic profile selection still takes precedence.
+
 ## Controls
 
 | Input | Action |

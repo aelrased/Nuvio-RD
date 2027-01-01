@@ -1369,20 +1369,25 @@ impl MpvSession {
         self.with(|handle| handle.set_property_f64("sub-delay", seconds));
     }
 
-    pub fn apply_subtitle_appearance(&self, appearance: &SubtitleAppearance) {
+    pub fn apply_subtitle_style(&self, style: &SubtitleStyle, appearance: &SubtitleAppearance) {
+        let style = style.normalized();
         if !appearance.fonts_dir.is_empty() {
             self.set_string("sub-fonts-dir", &appearance.fonts_dir);
         }
         self.set_string("sub-font", &appearance.font);
-        self.set_string("sub-shadow-color", &appearance.shadow_color);
+        // libmpv aliases sub-shadow-color to sub-back-color. A transparent
+        // background must not erase the shadow, and changing a font must
+        // not erase a background box. Write just the active color.
+        if style.border_style() == "outline-and-shadow" {
+            self.set_string("sub-shadow-color", &appearance.shadow_color);
+        } else {
+            self.set_string("sub-back-color", &style.background_color);
+        }
         self.with(|handle| {
             let _ = handle.set_property_f64("sub-shadow-offset", appearance.shadow_offset);
             let _ = handle.set_property_f64("sub-blur", appearance.shadow_blur);
         });
-    }
 
-    pub fn apply_subtitle_style(&self, style: &SubtitleStyle) {
-        let style = style.normalized();
         let mut state = lock(&self.subtitle);
         let first = !state.has_applied;
         let mode_changed = first || state.use_libass != style.use_libass;
@@ -1409,7 +1414,6 @@ impl MpvSession {
             self.set_string("sub-color", &style.text_color);
         }
         if restyle || background_changed {
-            self.set_string("sub-back-color", &style.background_color);
             self.set_string("sub-border-style", style.border_style());
         }
         if restyle || outline_color_changed {

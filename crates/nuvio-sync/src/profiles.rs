@@ -772,9 +772,15 @@ impl Accounts {
 
     /// `pullProfiles`. Failures keep the cached list and do not mark it loaded.
     pub async fn pull_profiles(&self) -> Result<ProfileState, AuthError> {
+        self.pull_profiles_with_status().await.map(|(state, _)| state)
+    }
+
+    /// Also report whether the pull succeeded. A cached list can still be shown
+    /// offline, but must not confirm a choice queued before session restoration.
+    pub async fn pull_profiles_with_status(&self) -> Result<(ProfileState, bool), AuthError> {
         let scope = self.profile_scope().await?;
-        self.pull_profiles_outcome(&scope).await?;
-        Ok(self.runtime(&scope).await.snapshot())
+        let loaded = self.pull_profiles_outcome(&scope).await?.is_some();
+        Ok((self.runtime(&scope).await.snapshot(), loaded))
     }
 
     /// `switchToProfile`. Returns the profile and addon profile the data commands now use.

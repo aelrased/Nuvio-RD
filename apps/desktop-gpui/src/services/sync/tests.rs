@@ -853,6 +853,72 @@ async fn the_calendar_takes_the_dates_of_the_account_and_sends_the_new_ones() {
 }
 
 #[tokio::test]
+async fn caption_edits_survive_upgrade_failed_upload_and_reopening_the_profile() {
+    use nuvio_core::subtitle_style::{APPEARANCE_KEY, ASS_STYLE_KEY, FONT_SIZE_SP_KEY};
+
+    let rig = Rig::new(used).await;
+    let shadow = r#"{"fontId":"serif","shadowEnabled":true,"shadowSize":5}"#;
+    rig.set(APPEARANCE_KEY, shadow);
+    rig.set(ASS_STYLE_KEY, r#"{"bold":true}"#);
+    rig.set(FONT_SIZE_SP_KEY, "22");
+    let mut session = rig.opened().await;
+    assert_eq!(rig.get(APPEARANCE_KEY).as_deref(), Some(shadow));
+    assert!(
+        rig.data
+            .native_playback_settings()
+            .unwrap()
+            .ass_subtitle_style
+            .bold
+    );
+
+    rig.set(FONT_SIZE_SP_KEY, "28");
+    rig.server().broken.insert("sync_push_profile_settings_blob");
+    assert!(session.settings.send(&session.link).await.is_err());
+    drop(session);
+    rig.server().broken.clear();
+    {
+        let mut server = rig.server();
+        let player = &mut server.settings.as_mut().unwrap()["features"]["player_settings"];
+        player.as_object_mut().unwrap().remove(APPEARANCE_KEY);
+        player[ASS_STYLE_KEY] = setting(r#"{"bold":false}"#, "string");
+    }
+    rig.opened().await;
+    let prefs = rig.data.native_playback_settings().unwrap();
+    assert_eq!(prefs.plain_subtitle_style.font_size_sp, 28);
+    assert_eq!(prefs.plain_subtitle_style.appearance.encode(), shadow);
+    assert!(!prefs.ass_subtitle_style.bold);
+    let account = rig.server().settings.clone().unwrap();
+    assert_eq!(
+        account["features"]["player_settings"][FONT_SIZE_SP_KEY]["value"],
+        28
+    );
+    assert_eq!(
+        account["features"]["player_settings"][APPEARANCE_KEY]["value"],
+        shadow
+    );
+}
+
+#[tokio::test]
+async fn new_profiles_inherit_captions_and_explicit_resets_still_sync() {
+    use nuvio_core::subtitle_style::APPEARANCE_KEY;
+
+    let rig = Rig::new(used).await;
+    let remote = |style: &str| {
+        let mut server = rig.server();
+        let player = &mut server.settings.as_mut().unwrap()["features"]["player_settings"];
+        player[APPEARANCE_KEY] = setting(style, "string");
+    };
+    let shadow = r#"{"shadowEnabled":true}"#;
+    remote(shadow);
+    rig.opened().await;
+    assert_eq!(rig.get(APPEARANCE_KEY).as_deref(), Some(shadow));
+    remote("{}");
+    rig.opened().await;
+    assert_eq!(rig.get(APPEARANCE_KEY).as_deref(), Some("{}"));
+    assert_eq!(rig.server().sent(), NOTHING);
+}
+
+#[tokio::test]
 async fn a_changed_setting_goes_over_the_newest_copy_and_nothing_else_does() {
     let rig = Rig::new(used).await;
     let mut session = rig.opened().await;

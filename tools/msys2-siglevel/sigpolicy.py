@@ -79,7 +79,7 @@ def collect(query):
 
 def main():
     if not (sys.platform=="win32" and os.environ.get("GITHUB_ACTIONS")=="true"
-            and os.environ.get("GITHUB_REPOSITORY")=="haaihond/NuvioDesktop-rs"
+            and os.environ.get("GITHUB_REPOSITORY") in ("haaihond/NuvioDesktop-rs","aelrased/Nuvio-RD")
             and os.environ.get("RUNNER_OS")=="Windows"
             and os.environ.get("RUNNER_ARCH")=="X64"):
         raise PolicyError("not a dedicated Windows runner")

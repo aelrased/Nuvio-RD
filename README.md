@@ -6,7 +6,7 @@
 
 A native desktop client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop), built with Rust, [GPUI](https://www.gpui.rs/) and libmpv. Play a local file, browse catalogs from your add-ons or media server, and resume watching from your profile.
 
-**Beta.** Find published builds on [GitHub Releases](https://github.com/haaihond/NuvioDesktop-rs/releases). Choose **Settings → About → Check for updates** to [check for newer betas](docs/updater.md). See the [current test results and known gaps](docs/gpui/CURRENT.md) before relying on a build.
+**Beta.** Find published builds on [GitHub Releases](https://github.com/aelrased/Nuvio-RD/releases). Choose **Settings → About → Check for updates** to [check for and download newer versions](docs/updater.md). See the [current test results and known gaps](docs/gpui/CURRENT.md) before relying on a build.
 
 | Live TV | Player | Picture quality |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ A native desktop client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop),
 
 ## Install a beta
 
-Open [Releases](https://github.com/haaihond/NuvioDesktop-rs/releases) and choose an installer under **Assets**. The first beta is unsigned. Verify the source and compare the file hash with `SHA256SUMS` before installing. Use a disposable profile for testing. The RPM, the AppImage, the Flatpak and the Intel disk image come with the betas after 0.1.0-beta.1. The disk image of that beta needs mpv from Homebrew. Later ones include the playback runtime.
+Open [Releases](https://github.com/aelrased/Nuvio-RD/releases) and choose an installer under **Assets**. The first beta is unsigned. Verify the source and compare the file hash with `SHA256SUMS` before installing. Use a disposable profile for testing. The RPM, the AppImage, the Flatpak and the Intel disk image come with the betas after 0.1.0-beta.1. The disk image of that beta needs mpv from Homebrew. Later ones include the playback runtime.
 
 | Platform | Download | Installation |
 | --- | --- | --- |
@@ -64,7 +64,7 @@ Press **Space** to pause, **S** to choose subtitles and **P** for picture-in-pic
 [GitHub Actions](.github/workflows/run-tests.yml) tests the Rust workspaces and builds the app on Linux, Windows and macOS for pull requests and pushes to `main`. See [what each platform checks](docs/testing.md#automatic-github-checks).
 
 - [Contribute or report a bug](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md)
-- [Test the desktop app](docs/testing.md) · [Build and verify installers](docs/installer-review.md) · [How release checks work](docs/updater.md)
+- [Test the desktop app](docs/testing.md) · [Build and verify installers](docs/installer-review.md) · [Publish a beta](docs/publishing.md) · [How release checks work](docs/updater.md)
 - [Migration history and archived comparisons](docs/archive/README.md)
 
 ## License and credits

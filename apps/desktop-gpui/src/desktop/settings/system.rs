@@ -2,6 +2,9 @@
 use super::controls::{Dialog, Row, group, plain_card, say, section, titled, words};
 use super::*;
 
+pub(super) const FAST_PICKER: &str = "Fast profile picker";
+pub(super) const FAST_PICKER_ABOUT: &str = "Show saved profile names and initials on this device while Nuvio checks your account at startup. PINs still apply.";
+
 pub(super) fn account(p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
     let cloud = matches!(a.host, Some(Host::Cloud(..)));
     let user = a.native_settings.account_user();
@@ -158,6 +161,7 @@ pub(super) fn advanced(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
         p = p.child(section(title, vec![tray], a, cx));
     }
     if let Some((user, remembers)) = a.native_settings.account.as_ref() {
+        let registered = !user.is_anonymous;
         let user = user.clone();
         let remember = Row::switch(
             "remember-profile",
@@ -167,7 +171,28 @@ pub(super) fn advanced(mut p: Div, a: &Desktop, cx: &Context<Player>) -> Div {
             move |on, v, cx| v.remember_profile(user.clone(), on, cx),
         );
         let title = say(cx, "settings_advanced_section_startup");
-        p = p.child(section(title, vec![remember], a, cx));
+        let mut rows = vec![remember];
+        if registered {
+            rows.push(Row::switch(
+                "fast-profile-picker",
+                FAST_PICKER,
+                FAST_PICKER_ABOUT,
+                a.native_settings.fast_picker,
+                |on, v, cx| {
+                    let a = v.app();
+                    let Some(data) = a.data.as_ref().filter(|_| !a.loading) else {
+                        return;
+                    };
+                    let db = data.db.clone();
+                    v.job(
+                        async move { services::profiles::set_fast_picker(&db, on) },
+                        cx,
+                        move |v, (), _| v.app().native_settings.fast_picker = on,
+                    );
+                },
+            ));
+        }
+        p = p.child(section(title, rows, a, cx));
     }
     if let Some(allowed) = a.native_settings.discord_allowed {
         let discord = Row::switch(

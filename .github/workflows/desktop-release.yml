@@ -1,0 +1,146 @@
+name: Build Desktop Release
+run-name: Desktop ${{ inputs.mode || 'publish' }} · ${{ inputs.target || 'all' }} · ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview, build installers, prepare a draft or publish a beta
+        type: choice
+        options: [dry-run, build-only, draft, publish]
+        default: dry-run
+        required: true
+      target:
+        description: Single platforms are available in build-only mode
+        type: choice
+        options: [all, windows, linux, macos]
+        default: all
+        required: true
+      tag:
+        description: Confirm the exact tag for publish (for example v0.1.0-beta.5)
+        type: string
+  push:
+    branches: [main]
+    paths: [apps/desktop-gpui/Cargo.toml]
+
+permissions:
+  contents: read
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'aelrased/Nuvio-RD' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Publish beta v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      target: ${{ steps.plan.outputs.target }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release, preview notes and check integration settings
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode || 'publish' }}
+          TARGET: ${{ inputs.target || 'all' }}
+          CONFIRMATION: ${{ github.event_name == 'push' && github.event.head_commit.message || inputs.tag }}
+          HAS_TRAKT: ${{ vars.TRAKT_CLIENT_ID != '' }}
+          HAS_SIMKL: ${{ vars.SIMKL_CLIENT_ID != '' }}
+          HAS_MDBLIST: ${{ vars.MDBLIST_CLIENT_ID != '' }}
+          HAS_PREMIUMIZE: ${{ vars.PREMIUMIZE_CLIENT_ID != '' }}
+          HAS_RATINGS: ${{ vars.IMDB_RATINGS_API_BASE_URL != '' }}
+          HAS_TMDB: ${{ secrets.TMDB_API_KEY != '' }}
+        run: python3 -B .github/scripts/publish-beta.py plan
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.mode != 'dry-run' && contains(fromJSON('["all","windows"]'), needs.plan.outputs.target)
+    uses: ./.github/workflows/windows-installer.yml
+    # Standard release checks include shader, subsystem, install, upgrade and removal tests.
+    with:
+      output: installer
+      profile: dist
+      account: true
+      verify: false
+    secrets:
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+
+  linux:
+    needs: plan
+    if: needs.plan.outputs.mode != 'dry-run' && contains(fromJSON('["all","linux"]'), needs.plan.outputs.target)
+    uses: ./.github/workflows/linux-native.yml
+    with:
+      output: all
+      profile: dist
+      account: true
+      verify: true
+    secrets:
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+
+  macos:
+    needs: plan
+    if: needs.plan.outputs.mode != 'dry-run' && contains(fromJSON('["all","macos"]'), needs.plan.outputs.target)
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      output: dmg
+      arch: both
+      profile: dist
+      account: true
+      verify: true
+    secrets:
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+
+  verify-linux:
+    needs: [plan, linux]
+    if: needs.plan.outputs.mode == 'draft' || needs.plan.outputs.mode == 'publish'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      digest: ${{ steps.package.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the Linux dist package
+        id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B .github/scripts/publish-beta.py verify-linux
+          echo "digest=$(sha256sum "$RUNNER_TEMP/installer.deb" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Verify the packaged account screen and window close on isolated Wayland
+        run: |
+          bash .github/scripts/setup-linux.sh build
+          dpkg-deb -x "$RUNNER_TEMP/installer.deb" "$RUNNER_TEMP/verify"
+          bash .github/scripts/linux-smoke.sh wayland "$RUNNER_TEMP/verify/usr/bin/nuvio-rd" account
+
+  release:
+    needs: [plan, windows, linux, macos, verify-linux]
+    if: needs.plan.outputs.mode == 'draft' || needs.plan.outputs.mode == 'publish'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check main CI, verify installers and upload the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_DEB: ${{ needs.verify-linux.outputs.digest }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: python3 -B .github/scripts/publish-beta.py release

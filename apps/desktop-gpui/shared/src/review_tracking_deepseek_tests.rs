@@ -49,7 +49,6 @@ fn trakt_client(base: String) -> TraktClient {
         base,
         TraktCredentials {
             client_id: "client-id-placeholder".into(),
-            client_secret: "client-secret-placeholder".into(),
         },
     )
 }
@@ -343,7 +342,6 @@ fn rtw01_episode_mapping_uses_the_reference_catalog() {
     assert!(mapping.contains("input.content_id"), "{mapping}");
     assert!(!mapping.contains("progress."), "{mapping}");
 }
-
 
 /// RTW-04: with Trakt active, Remove from Continue Watching removes every listed row from the
 /// snapshot before the background deletes (`WatchProgressRepository.kt:1262-1268`), also when no

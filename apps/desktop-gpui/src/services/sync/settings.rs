@@ -1,6 +1,7 @@
 //! The profile's settings document (`ProfileSettingsSync`) and its service keys
 //! (`ProviderCredentialSync`).
 use super::{Halt, Link, Step};
+use nuvio_core::subtitle_style;
 use nuvio_storage::{StorageError, profile_setting_key};
 use nuvio_sync::{
     provider_credentials::{self as keys, ProviderCredentialRow},
@@ -108,6 +109,14 @@ fn put(document: &mut Value, (section, key): &(String, String), value: Option<&V
     };
 }
 
+// Device-local, per profile. Comparing against the values at startup would
+// mistake edits made offline or just before an upgrade for already-sent ones.
+const CAPTION_BASE: &str = "sync.caption_style_base.v1";
+
+fn caption_key(key: &str) -> (String, String) {
+    ("player_settings".into(), key.into())
+}
+
 pub(super) struct Settings {
     pub ready: bool,
     pub changed: bool,
@@ -116,10 +125,29 @@ pub(super) struct Settings {
 }
 impl Settings {
     pub fn open(link: &Link) -> Step<Self> {
+        let mut base = Self::stored(link)?;
+        let saved = link
+            .data
+            .db
+            .get_setting(&profile_setting_key(CAPTION_BASE, link.data.profile))?
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .unwrap_or_default();
+        for key in subtitle_style::KEYS {
+            // On the first run after upgrading, prefer existing local edits.
+            // A new profile with no saved style still inherits the account's.
+            let field = caption_key(key);
+            if let Some(local) = base.get_mut(&field) {
+                if let Some(value) = saved.get(key) {
+                    local.clone_from(value);
+                } else {
+                    base.remove(&field);
+                }
+            }
+        }
         Ok(Self {
             ready: false,
             changed: false,
-            base: Self::stored(link)?,
+            base,
         })
     }
 
@@ -149,9 +177,21 @@ impl Settings {
             return Err(Halt::Failed("the settings of the account could not be read"));
         }
         let store = Store::new(link);
-        let edits = edits(&self.base, &leaves(&export_blob(&store, None)));
+        let local = export_blob(&store, None);
         store.check()?;
-        let mut wanted = remote.clone().unwrap_or_else(|| export_blob(&store, None));
+        let mut wanted = remote.clone().unwrap_or_else(|| local.clone());
+        let local = leaves(&local);
+        let edits = edits(&self.base, &local);
+        // Older clients can omit style fields entirely. An explicit reset is
+        // encoded as the default value, so preserve any missing fields.
+        for key in subtitle_style::KEYS {
+            let field = caption_key(key);
+            if wanted["features"]["player_settings"].get(key).is_none()
+                && let Some(value) = local.get(&field)
+            {
+                put(&mut wanted, &field, Some(value));
+            }
+        }
         for (key, value) in &edits {
             put(&mut wanted, key, value.as_ref());
         }
@@ -172,6 +212,16 @@ impl Settings {
         if !edits.is_empty() && remote.as_ref() != Some(&wanted) {
             link.ask(link.accounts.push_profile_settings(profile, &wanted))
                 .await?;
+        }
+        // Never advance this checkpoint on a failed upload.
+        let captions: BTreeMap<_, _> = subtitle_style::KEYS
+            .into_iter()
+            .filter_map(|key| now.get(&caption_key(key)).map(|value| (key, value)))
+            .collect();
+        let checkpoint = profile_setting_key(CAPTION_BASE, profile);
+        let encoded = json!(captions).to_string();
+        if link.data.db.get_setting(&checkpoint)?.as_deref() != Some(&encoded) {
+            link.data.db.set_setting(&checkpoint, &encoded)?;
         }
         self.base = now;
         Ok(())

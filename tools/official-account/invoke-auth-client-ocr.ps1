@@ -7,7 +7,7 @@ function Invoke-VerifiedAuthOcr {
         [Parameter(Mandatory=$true)][IntPtr]$ExactHwnd,
         [Parameter(Mandatory=$true)][string]$OcrDll,
         [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedSha256)
-  if ($env:GITHUB_REPOSITORY -cne 'haaihond/NuvioDesktop-rs' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Requires disposable hosted Windows account verification runner.' }
+  if (($env:GITHUB_REPOSITORY -cne 'haaihond/NuvioDesktop-rs' -and $env:GITHUB_REPOSITORY -cne 'aelrased/Nuvio-RD') -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Requires disposable hosted Windows account verification runner.' }
   $App.Refresh()
   if ($App.HasExited -or $ExactHwnd -eq [IntPtr]::Zero -or $App.MainWindowHandle -ne $ExactHwnd) { throw 'Auth OCR target is not the verified live client.' }
   $item=Get-Item -LiteralPath $OcrDll -Force

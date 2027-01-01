@@ -711,8 +711,7 @@ impl TrackPreferences {
             appearance.font.clone_from(family);
             appearance.fonts_dir = folder.path().to_string_lossy().into_owned();
         }
-        session.apply_subtitle_appearance(&appearance);
-        session.apply_subtitle_style(&paint);
+        session.apply_subtitle_style(&paint, &appearance);
     }
     fn initialize(&self, session: &MpvSession) {
         use nuvio_player::track_selection::{
@@ -1993,6 +1992,10 @@ mod tests {
         data.set(nuvio_core::subtitle_style::FONT_SIZE_SP_KEY, 28);
         data.set(nuvio_core::subtitle_style::BOLD_KEY, true);
         data.set(nuvio_core::subtitle_style::BOTTOM_OFFSET_KEY, 60);
+        data.set(
+            nuvio_core::subtitle_style::APPEARANCE_KEY,
+            r#"{"shadowEnabled":true,"shadowSize":4}"#,
+        );
         let prefs = data.native_playback_settings().unwrap();
         let unrelated = sibling.native_playback_settings().unwrap();
         assert_eq!(
@@ -2018,6 +2021,8 @@ mod tests {
             .extra_options
             .extend([("vo".into(), "null".into()), ("ao".into(), "null".into())]);
         let session = MpvSession::start(api, None, &cfg, &options).unwrap();
+        let mut tracks = TrackPreferences::from_profile(prefs);
+        tracks.style(&session, false);
         let until = Instant::now() + Duration::from_secs(8);
         let plain_id = loop {
             let _event = session.wait_event(0.05);
@@ -2033,8 +2038,6 @@ mod tests {
         session.set_paused(true);
         session.select_subtitle_track(plain_id);
         session.seek_to_ms(4_000);
-        let tracks = TrackPreferences::from_profile(prefs);
-        tracks.style(&session, false);
         loop {
             let _event = session.wait_event(0.05);
             if session.string_or("sub-text", "").contains("Subtitle test") {
@@ -2048,6 +2051,15 @@ mod tests {
         assert_eq!(session.f64_or("sub-font-size", -1.), 84.);
         assert!(session.flag_or("sub-bold", false));
         assert_eq!(session.f64_or("sub-pos", -1.), 70.);
+        assert_eq!(session.string_or("sub-shadow-color", ""), "#5A000000");
+        assert_eq!(session.f64_or("sub-shadow-offset", -1.), 4.);
+        tracks.style.as_mut().unwrap().look.plain.background_color = "#80000000".into();
+        tracks.style(&session, false);
+        tracks.style(&session, false);
+        assert_eq!(session.string_or("sub-back-color", ""), "#80000000");
+        tracks.style.as_mut().unwrap().look.plain.background_color = "#00000000".into();
+        tracks.style(&session, false);
+        assert_eq!(session.string_or("sub-shadow-color", ""), "#5A000000");
     }
 
     #[test]

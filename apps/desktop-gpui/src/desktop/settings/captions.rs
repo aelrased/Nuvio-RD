@@ -489,9 +489,7 @@ impl Player {
         };
         let mut look = old.clone();
         change(&mut look);
-        let (old, new) = (old.storage_values(), look.storage_values());
-        let changed = new.into_iter().zip(old).filter(|(new, old)| new != old);
-        let writes: Vec<_> = changed.map(|((key, value), _)| (key, Some(value))).collect();
+        let writes = service::caption_changes(&old, &look);
         if !writes.is_empty() {
             self.save_settings(writes, cx);
         }

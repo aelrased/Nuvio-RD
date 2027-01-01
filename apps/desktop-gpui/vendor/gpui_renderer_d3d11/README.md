@@ -11,7 +11,8 @@ The changes are marked with `Nuvio:`.
   drawn where it is and not on the next whole pixel, and it can fade out towards its bottom.
   `upload_scene_buffers` asks it, and the shader of the pictures knows them by `pad`.
 - `dithered` in `src/shaders.hlsl` takes the place of the dither of GPUI's gradients, which showed bands over
-  dark pictures.
+  dark pictures. Gradients with two black stops keep their original alpha and zero RGB so that
+  the player controls fade into the video without a bright edge (issue #6).
 
 libmpv draws the player's picture into a child window (`src/video_surface.rs`). GPUI's controls have
 to be on top of it. Windows without child windows look the same either way.

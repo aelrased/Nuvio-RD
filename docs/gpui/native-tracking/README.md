@@ -26,8 +26,10 @@ and Usenet (`usenet*.rs`).
 ## What it does
 
 - Signs in with the code of each service, and shows who is connected. The keys of the app are those of
-  the build (`TRAKT_CLIENT_ID`, `TRAKT_CLIENT_SECRET`, `SIMKL_CLIENT_ID`, `MDBLIST_CLIENT_ID`); a build
-  without them says so on the card.
+  the build (`TRAKT_CLIENT_ID`, `SIMKL_CLIENT_ID`, `MDBLIST_CLIENT_ID`); a build
+  without them says so on the card. Trakt uses device authorization with the public client ID.
+  Set `TRAKT_REDIRECT_URI` for token refresh if the registered URI differs from `nuvio://auth/trakt`.
+  See [build settings](../../installer-review.md#optional-integrations).
 - Home, Details, the calendar, resuming and the watched marks read the source chosen for progress.
   Without a connection they read Nuvio's own, as the release does.
 - Continue Watching uses the release's rows for every source, next episodes included. Marking a card as

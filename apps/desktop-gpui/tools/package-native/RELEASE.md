@@ -22,19 +22,20 @@ notarize, install, upload or invoke CI.
 
 ## Beta discovery
 
-The three manual build workflows enable [beta checks](../../../../docs/updater.md)
-against the public [NuvioDesktop-rs releases](https://github.com/haaihond/NuvioDesktop-rs/releases).
+The [desktop release workflow](../../../../docs/publishing.md) and individual platform builds enable [beta checks](../../../../docs/updater.md)
+against the public [Nuvio RD releases](https://github.com/aelrased/Nuvio-RD/releases).
 Local builds can opt in by setting
-`NUVIO_GPUI_RELEASE_PAGE=https://github.com/haaihond/NuvioDesktop-rs/releases` at build time.
+`NUVIO_GPUI_RELEASE_PAGE=https://github.com/aelrased/Nuvio-RD/releases` at build time.
 
-For a numbered beta, use the same version throughout the desktop manifest,
-lockfile and installer names. For example, a build of `0.1.0-beta.1` uses tag
-`v0.1.0-beta.1`. Mark the GitHub release as a prerelease. Include the staged
-inventory and the corresponding installers. A plain development build is
-suitable for local packaging tests but cannot be discovered as a beta.
+Use the same version throughout the desktop manifest, lockfile and installer
+names. For example, a build of `0.1.16` uses tag `v0.1.16` and a build of
+`0.1.16-beta.1` uses tag `v0.1.16-beta.1`. Include the corresponding installers
+for each platform. A plain development build is suitable for local packaging
+tests but is compared against the latest published release.
 
 The app reads GitHub metadata only after a click. It checks filenames and upload
-state. It never follows asset links, downloads packages or installs updates.
+state. A separate click downloads the matching installer and verifies the byte
+count and SHA-256 against GitHub metadata. Installation is manual.
 Verify the final artifacts, licenses, corresponding source and platform signatures
 before distribution.
 

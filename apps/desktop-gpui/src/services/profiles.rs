@@ -19,6 +19,18 @@ const BACKGROUNDS: &str = "membership-profile-backgrounds";
 const CATALOG: &str = "membership.backgrounds";
 const PICTURES: u64 = 64 * 1024 * 1024;
 
+// Local to the account on this device. The account wipe clears this setting.
+const FAST_PICKER: &str = "desktop_fast_profile_picker";
+
+pub(crate) fn fast_picker(db: &Database) -> bool {
+    db.get_setting(FAST_PICKER).ok().flatten().as_deref() == Some("true")
+}
+
+pub(crate) fn set_fast_picker(db: &Database, enabled: bool) -> Result<()> {
+    db.set_setting(FAST_PICKER, if enabled { "true" } else { "false" })
+        .map_err(err)
+}
+
 /// The pictures for members are not public: they are kept as files.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Picture {
@@ -414,6 +426,19 @@ mod tests {
     use super::*;
 
     use nuvio_sync::membership::MemberTier;
+
+    #[test]
+    fn fast_picker_is_opt_in_and_cleared_on_sign_out() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(!fast_picker(&db));
+        set_fast_picker(&db, true).unwrap();
+        assert!(fast_picker(&db.session_handle()));
+        set_fast_picker(&db, false).unwrap();
+        assert!(!fast_picker(&db));
+        set_fast_picker(&db, true).unwrap();
+        db.replace_session("{}", true).unwrap();
+        assert!(!fast_picker(&db));
+    }
 
     #[test]
     fn cached_file_is_visible_before_verification_and_expiry_removes_it() {

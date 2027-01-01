@@ -86,12 +86,6 @@ impl From<&crate::services::settings::PlaybackPreferences> for Preferences {
         }
     }
 }
-impl Desktop {
-    /// Where the player saves what the user changes during playback.
-    pub(crate) fn playback_profile(&self) -> Option<Data> {
-        self.data.clone()
-    }
-}
 #[derive(Default)]
 pub(super) struct Navigation {
     pub(super) preferences: Preferences,

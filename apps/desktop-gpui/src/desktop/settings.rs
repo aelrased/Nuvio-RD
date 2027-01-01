@@ -57,6 +57,7 @@ mod watching;
 
 #[derive(Default)]
 pub(super) struct Screen {
+    update: release_check::Update,
     category: Category,
     category_focus: OnceCell<[FocusHandle; CATEGORIES.len()]>,
     content_focus: OnceCell<FocusHandle>,
@@ -81,7 +82,7 @@ pub(super) struct Screen {
     /// The same for the list of addons.
     addon_changes: u64,
     /// The last change that is being saved. The next one waits for it.
-    saving: Option<tokio::task::JoinHandle<()>>,
+    saving: Option<ProgressBarrier>,
     /// A dialog waits for an answer from outside.
     asking: bool,
     text_error: String,
@@ -100,6 +101,7 @@ pub(super) struct Screen {
     pub(super) home_display_editor: Option<String>,
     continue_prefs: Option<nuvio_trackers::preferences::ContinueWatchingPreferences>,
     account: Option<(User, bool)>,
+    fast_picker: bool,
     pub(super) supporters: supporters::Ui,
 }
 
@@ -640,12 +642,19 @@ pub(super) fn open(view: &mut Player, page: &str, cx: &mut Context<Player>) -> b
                         Some(Host::Cloud(accounts, _)) => remembered_profile(&accounts).await.ok(),
                         _ => None,
                     };
-                    Ok((account, super::discord::allowed(&data)?, data.cache_sizes()))
+                    let fast_picker = services::profiles::fast_picker(&data.db);
+                    Ok((
+                        account,
+                        fast_picker,
+                        super::discord::allowed(&data)?,
+                        data.cache_sizes(),
+                    ))
                 },
                 cx,
-                |v, (account, allowed, sizes), _| {
+                |v, (account, fast_picker, allowed, sizes), _| {
                     let ui = &mut v.app().native_settings;
                     ui.account = account;
+                    ui.fast_picker = fast_picker;
                     ui.discord_allowed = Some(allowed);
                     ui.cache_sizes = Some(sizes);
                 },

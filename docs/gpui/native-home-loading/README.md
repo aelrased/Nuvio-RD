@@ -6,9 +6,13 @@ catalog shows its title and placeholder posters. Keyboard and controller
 navigation skip the placeholders. A cached shelf stays usable during refresh.
 
 An empty or failed catalog without usable cached titles loses its placeholder.
-If the user has scrolled past it, Home adjusts the scroll offset to keep the
-visible content in place. The former eight-second wait for earlier shelves is
-gone. Addon requests still use the HTTP client's 60-second timeout. Home runs
+When a catalog loads, its shelf takes the height of the tallest poster in
+the preview. If the placeholder was entirely above the viewport, Home adjusts
+the scroll offset by the change in height to keep visible cards in place.
+Home removes the gap only when the shelf disappears.
+
+The former eight-second wait for earlier shelves is gone. Addon requests
+still use the HTTP client's 60-second timeout. Home runs
 up to four catalog requests at once and starts follow-up pages after the
 first pages have all returned or failed.
 

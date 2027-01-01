@@ -125,6 +125,7 @@ mod spatial;
 pub(crate) mod launch_intro;
 #[cfg(all(test, feature = "offscreen-fixtures", target_os = "linux"))]
 mod startup_fixture;
+mod startup_picker;
 mod state_card;
 mod streams;
 mod stretch;
@@ -470,6 +471,7 @@ pub struct Desktop {
     topbar: topbar::Bar,
     topbar_profile: Option<nuvio_sync::NuvioProfile>,
     auto_profile: bool,
+    startup_picker: Option<startup_picker::Picker>,
     preload: Option<services::home::Preload>,
     manage_profiles: bool,
     host: Option<Host>,
@@ -563,7 +565,7 @@ impl Desktop {
 
     fn launch_ready(&self) -> bool {
         match self.page {
-            Page::Starting => self.notice.is_some(),
+            Page::Starting => self.startup_picker.is_some() || self.notice.is_some(),
             Page::Profiles(_) => !self.loading || self.selected_profile.is_some(),
             _ => true,
         }
@@ -634,6 +636,7 @@ impl Desktop {
             topbar: Default::default(),
             topbar_profile: None,
             auto_profile: true,
+            startup_picker: None,
             preload: None,
             manage_profiles: false,
             host: None,
@@ -712,15 +715,29 @@ impl Player {
         nuvio_gpui_tracking::use_runtime(rt().handle().clone());
         services::subtitles::prepare();
         self.desktop = Some(Desktop::new());
+        enum Preview {
+            Picker(startup_picker::Picker),
+            Background(services::profiles::Looks, Option<services::profiles::Picture>),
+        }
         let (warm, ready) = tokio::sync::oneshot::channel();
         self.app().looks_task = Some(cx.spawn(async move |this, cx| {
-            let Ok((looks, picture)) = ready.await else { return };
+            let Ok(preview) = ready.await else { return };
             let _ = this.update(cx, |v, cx| {
                 let Some(a) = v.desktop.as_mut() else { return };
-                if !matches!(a.page, Page::Starting) {
+                if !matches!(a.page, Page::Starting) || !a.loading {
                     return;
                 }
-                a.looks = looks;
+                let picture = match preview {
+                    Preview::Picker(picker) => {
+                        a.startup_picker = Some(picker);
+                        cx.notify();
+                        return;
+                    }
+                    Preview::Background(looks, picture) => {
+                        a.looks = looks;
+                        picture
+                    }
+                };
                 match picture {
                     Some(services::profiles::Picture::File(file)) => {
                         let _ = cx.fetch_asset::<gpui::ImgResourceLoader>(&file.into());
@@ -740,21 +757,26 @@ impl Player {
                 if let Host::Cloud(accounts, _) = &h
                     && let Some((db, state)) = services::profiles::Looks::snapshot(accounts).await
                 {
-                    rt().spawn_blocking(move || {
-                        let looks = services::profiles::Looks::cached(&db, &state);
-                        let active = state.active_profile.as_ref().or(state.profiles.first());
-                        // Never request a custom URL before the session is restored.
-                        let picture =
-                            active
-                                .and_then(|profile| looks.background(profile))
-                                .filter(|picture| match picture {
-                                    services::profiles::Picture::Link(url) => {
-                                        looks.images.as_ref().is_some_and(|cache| cache.has(url))
-                                    }
-                                    services::profiles::Picture::File(_) => true,
-                                });
-                        let _ = warm.send((looks, picture));
-                    });
+                    if startup_picker::eligible(&state) && services::profiles::fast_picker(&db) {
+                        // Only local names and initials until restore has checked the account.
+                        let _ = warm.send(Preview::Picker(startup_picker::Picker::new(state)));
+                    } else {
+                        rt().spawn_blocking(move || {
+                            let looks = services::profiles::Looks::cached(&db, &state);
+                            let active = state.active_profile.as_ref().or(state.profiles.first());
+                            // Never request a custom URL before the session is restored.
+                            let picture =
+                                active
+                                    .and_then(|profile| looks.background(profile))
+                                    .filter(|picture| match picture {
+                                        services::profiles::Picture::Link(url) => {
+                                            looks.images.as_ref().is_some_and(|cache| cache.has(url))
+                                        }
+                                        services::profiles::Picture::File(_) => true,
+                                    });
+                            let _ = warm.send(Preview::Background(looks, picture));
+                        });
+                    }
                 }
                 let local = if matches!(&h, Host::Local(_)) {
                     let data = h.select(1, "").await?;
@@ -779,9 +801,10 @@ impl Player {
                     v.profile_ready(cx);
                     return;
                 }
-                if let Some(s) = p {
-                    v.profile_gate(s, cx)
+                if let Some((s, fresh)) = p {
+                    v.restored_profiles(s, fresh, cx)
                 } else {
+                    a.startup_picker = None;
                     a.looks_task = None;
                     a.looks = Default::default();
                     a.artwork.clear(cx);

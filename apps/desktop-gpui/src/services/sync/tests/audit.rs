@@ -391,7 +391,6 @@ async fn trakt() -> (String, Asked, tokio::sync::MutexGuard<'static, ()>) {
         unsafe {
             std::env::set_var("TRAKT_API_BASE", &base);
             std::env::set_var("TRAKT_CLIENT_ID", "made-up");
-            std::env::set_var("TRAKT_CLIENT_SECRET", "made-up");
         }
         (base, asked)
     });

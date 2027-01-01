@@ -17,7 +17,8 @@ and the dependency of that. GPUI draws with it on Linux. The changes are marked 
   drawn where it is and not on the next whole pixel, and it can fade out towards its bottom.
   `write_instances` asks it, and the shader of the pictures knows them by `pad`.
 - `dithered` in `src/shaders.wgsl` takes the place of the dither of GPUI's gradients, which showed bands over
-  dark pictures.
+  dark pictures. Gradients with two black stops keep their original alpha and zero RGB so that
+  the player controls fade into the video without a bright edge (issue #6).
 - `src/title_bar.rs` is new. Where the app draws its own title bar it is laid out below the pages, and this puts
   it first as the frame is shown. `draw` calls it, too.
 - `src/settle.rs` is new. The atlas gives back memory on a thread that could outlive the driver when the app closed.

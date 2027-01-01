@@ -129,15 +129,11 @@ async fn clear_provider_state(app: &AppHandle, api: &std::sync::Arc<ApiState>, p
 }
 
 pub(crate) fn credentials() -> TraktCredentials {
-    let read = |key: &str, compiled: Option<&str>| {
-        crate::build_env::runtime_override(key)
-            .or_else(|| compiled.map(ToString::to_string))
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default()
-    };
+    let client_id = crate::build_env::runtime_override("TRAKT_CLIENT_ID")
+        .or_else(|| option_env!("TRAKT_CLIENT_ID").map(str::to_owned))
+        .unwrap_or_default();
     TraktCredentials {
-        client_id: read("TRAKT_CLIENT_ID", option_env!("TRAKT_CLIENT_ID")),
-        client_secret: read("TRAKT_CLIENT_SECRET", option_env!("TRAKT_CLIENT_SECRET")),
+        client_id: client_id.trim().to_owned(),
     }
 }
 
@@ -1249,7 +1245,6 @@ mod tracking_reads_tests {
             format!("http://{address}"),
             TraktCredentials {
                 client_id: "test-client".into(),
-                client_secret: "test-secret".into(),
             },
         );
         assert!(refresh_auth_state(&api, None, &trakt).await.is_none());

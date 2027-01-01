@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Positive native journeys only. No fallback tests or raw output export.
 set -euo pipefail
-[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_REPOSITORY:-}" == haaihond/NuvioDesktop-rs && "${RUNNER_OS:-}" == Linux ]]
+[[ "${GITHUB_ACTIONS:-}" == true && ( "${GITHUB_REPOSITORY:-}" == haaihond/NuvioDesktop-rs || "${GITHUB_REPOSITORY:-}" == aelrased/Nuvio-RD ) && "${RUNNER_OS:-}" == Linux ]]
 [[ "$(id -u)" -ne 0 ]]
 : "${RUNNER_TEMP:?dedicated runner scratch required}"
 helper="$(cd "$(dirname "$0")" && pwd -P)"

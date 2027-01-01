@@ -1,11 +1,56 @@
 # Publish a Nuvio RD beta
 
-The [publisher](../.github/workflows/publish-beta.yml) attaches the actual EXE, DEB, RPM, AppImage, Flatpak and DMG files to an existing GitHub prerelease draft. GitHub Actions wraps the intermediate artifacts in ZIP files. Users download the installers directly from the release.
+Use [Build Desktop Release](https://github.com/aelrased/Nuvio-RD/actions/workflows/desktop-release.yml)
+on `main`. It builds the Windows installer, four Linux packages, the AppImage update file and
+both macOS disk images from the same commit, with `dist`, Nuvio sign-in and the
+[configured integrations](installer-review.md#optional-integrations).
 
-1. Choose a new numbered beta such as `0.1.0-beta.2` in the desktop Cargo manifest and lockfile. Push to `main` and record the full commit SHA and successful **Run Tests** run ID.
-2. On that same revision, run **Build Windows** with `installer`, **Build Linux** with `all` and **Build macOS** with `dmg` for `both` architectures. Select `dist` and enable sign-in on each. Wait for successful completion and [review the packages](installer-review.md), [licenses and sources](third-party.md).
-3. Prepare the notes and create a draft with `gh release create "v$version" --target "$sha" --draft --prerelease --latest=false --notes-file notes.md`. Describe the supported architectures, platform dependencies and signing status. Record its ID with `gh api repos/haaihond/NuvioDesktop-rs/releases --jq '.[] | select(.draft) | [.id, .tag_name]'`.
-4. Update `.github/beta.json` with that version (without the leading v), source SHA, draft ID and the four numeric workflow run IDs. **To publish**, commit the file on main with the exact message `Publish beta v0.1.0-beta.2` using the intended tag. An ordinary commit lets you review the file first. You can also run **Publish beta** manually on main with the matching tag.
-5. Check the public release, tag and [in-app beta check](updater.md). A read-only job checks the exact Debian package on Wayland again before upload. This can resolve a failure limited to the Wayland screen check in the build. Any other failed build step blocks publication. The publisher verifies the workflow origin, build profile, archive digests, installer checksums, file types and uploaded assets. It rejects changed binaries and never replaces an existing asset. If an upload stops, check the draft and rerun the job before the seven-day build artifacts expire.
+## Prepare the version
 
-Publication is separate from signing and notarization. Checksums only verify file integrity.
+Run this from the repository root with Python 3.11 or newer. It increments the beta number
+(for example `0.1.0-beta.5` to `0.1.0-beta.6`) or the patch version (for example `0.1.15`
+to `0.1.16`) in the desktop Cargo manifest and lockfile. Review the diff before committing.
+
+```sh
+python3 .github/scripts/publish-beta.py bump
+```
+
+Optionally write the highlights in `docs/releases/<version>.md`, for example
+[0.1.0-beta.5.md](releases/0.1.0-beta.5.md). Otherwise the workflow lists recent application
+commits since the previous release. It adds download links, installation requirements,
+signing status and a comparison link.
+
+## Choose a release path
+
+**Review first.** Push the version change to `main` with an ordinary commit message.
+Open **Actions → Build Desktop Release → Run workflow** and select a mode.
+
+| Mode | Result |
+| --- | --- |
+| `dry-run` (default) | Check the version and tag, preview release notes and see which integrations are configured. No compilation or uploads. |
+| `build-only` | Build all platforms or one target and keep artifacts for seven days. No release. |
+| `draft` | Build and verify all installers and attach them to a GitHub prerelease draft. Review the draft, keep **Set as a pre-release** checked and publish it in GitHub without rebuilding. |
+| `publish` | Enter the exact new tag, including `v`. Build everything and publish automatically after checks pass. |
+
+**Publish from a version commit.** Alternatively, push a commit changing `apps/desktop-gpui/Cargo.toml`
+to `main` with the entire commit message `Publish beta v0.1.0-beta.6` (substitute the actual tag).
+This starts the same workflow in `publish` mode. No separate dispatch or tag push is needed.
+Do not start a second release for the same version.
+
+## Verification and recovery
+
+The platform jobs run concurrently with **Run Tests**. Windows checks the shaders, application
+and installer lifecycle. Its additional OCR and MSYS2 checks remain available from **Build Windows**.
+Linux and macOS run their playback and window checks. A separate read-only runner repeats
+the Wayland login-screen check against the actual Debian package.
+
+The publisher requires passing CI for that exact commit, successful platform jobs, matching
+artifact digests, valid package formats and matching checksums. Only the final job has write
+access. It stages the installers, `SHA256SUMS` and `gpui-release.json`, verifies the uploaded
+bytes and checks the published tag. It never replaces existing assets or moves a tag.
+
+If a job fails, inspect the logs and use **Re-run failed jobs** before the artifacts expire.
+An interrupted upload can resume on the same draft with identical files. If the bytes or source
+differ, inspect the draft and resolve the conflict before retrying. After publication check
+[Releases](https://github.com/aelrased/Nuvio-RD/releases) and [update discovery](updater.md).
+Signing and notarization are separate from these checks.

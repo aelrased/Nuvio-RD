@@ -82,15 +82,27 @@ impl Piece {
     }
 }
 
+/// Source-over opacity for a feathered layer beneath a second feathered layer of opacity `cover`,
+/// matching `feather(lerp(under, over, cover))` without a crossfade brightness dip or ghosting.
+fn under_alpha(feather: f32, cover: f32) -> f32 {
+    (feather * (1. - cover) / (1. - feather * cover).max(1e-6)).clamp(0., 1.)
+}
+
 /// `alpha` of a picture over an area of this height, which fades out in the Cinematic mode.
+/// `cover` is the opacity of a feathered layer painted over this one.
 pub(super) fn picture(
     height: f32,
     feathered: bool,
     scale: f32,
     alpha: f32,
+    cover: f32,
     draw: impl Fn(Piece) -> Canvas<()>,
 ) -> Vec<Div> {
-    if super::exact::FADES || !feathered {
+    if alpha <= 0.001 || cover >= 0.999 {
+        return Vec::new();
+    }
+    let crossfading = feathered && (cover > 0.001 || alpha < 0.999);
+    if (super::exact::FADES && !crossfading) || !feathered {
         let piece = Piece {
             fade: feathered.then_some((height * FEATHER, height)),
             ..Piece::whole(height)
@@ -101,13 +113,18 @@ pub(super) fn picture(
     stripes_of(FEATHERS, height, feathered, scale)
         .iter()
         .map(|stripe| {
+            let opacity = if cover > 0.001 {
+                alpha * under_alpha(stripe.alpha, cover)
+            } else {
+                alpha * stripe.alpha
+            };
             div()
                 .absolute()
                 .left_0()
                 .right_0()
                 .top(px(stripe.top))
                 .h(px(stripe.height))
-                .opacity(alpha * stripe.alpha)
+                .opacity(opacity)
                 .child(
                     draw(Piece {
                         above: stripe.top,
@@ -188,6 +205,21 @@ pub(super) fn blurred(a: &Desktop, base: u32, pictures: &[(&String, f32)]) -> Di
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn under_alpha_matches_pre_composited_crossfade() {
+        for feather in [0., 0.25, 0.5, 0.75, 1.] {
+            assert_eq!(under_alpha(feather, 1.), 0.);
+            for cover in [0., 0.25, 0.5, 0.75, 0.99] {
+                let over = feather * cover;
+                let under = under_alpha(feather, cover);
+                let poster_weight = (1. - over) * under;
+                let bg_weight = (1. - over) * (1. - under);
+                assert!((poster_weight - feather * (1. - cover)).abs() < 1e-5);
+                assert!((bg_weight - (1. - feather)).abs() < 1e-5);
+            }
+        }
+    }
 
     #[test]
     fn the_feathered_picture_has_no_gaps() {

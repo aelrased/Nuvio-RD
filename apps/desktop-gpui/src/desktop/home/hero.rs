@@ -212,6 +212,7 @@ fn backdrop(
                 .h(px(stage.height)),
         );
     }
+    let cover = if plays { trailer } else { 0. };
     if let Some(cache) = cache {
         for layer in layers {
             let Some(url) = home.slides.get(layer.index).and_then(picture_of) else {
@@ -228,6 +229,7 @@ fn backdrop(
                 cinematic,
                 window.scale_factor(),
                 layer.alpha,
+                cover,
                 |piece| a.artwork.banner(cache.clone(), url.clone(), pan, piece),
             ));
         }
@@ -250,6 +252,7 @@ fn backdrop(
             cinematic,
             window.scale_factor(),
             trailer,
+            0.,
             |piece| preview.piece(piece).expect("a trailer that plays has a frame"),
         ));
     }

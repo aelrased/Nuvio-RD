@@ -1,5 +1,14 @@
 name: Build macOS
 on:
+  workflow_call:
+    secrets:
+      TMDB_API_KEY: {required: false}
+    inputs:
+      output: {type: string, required: true}
+      profile: {type: string, required: true}
+      account: {type: boolean, required: true}
+      verify: {type: boolean, required: true}
+      arch: {type: string, required: true}
   workflow_dispatch:
     inputs:
       output:
@@ -19,7 +28,7 @@ on:
         type: boolean
         default: true
       account:
-        description: "Sign-in with the operator's published public client settings (requires main, turn off for a local profile only)"
+        description: "Nuvio sign-in and configured public integrations (requires main, turn off for a local profile only)"
         type: boolean
         default: false
         required: true
@@ -44,7 +53,7 @@ jobs:
     # An Intel runner takes about twice as long.
     timeout-minutes: 200
     env:
-      NUVIO_GPUI_RELEASE_PAGE: https://github.com/haaihond/NuvioDesktop-rs/releases
+      NUVIO_GPUI_RELEASE_PAGE: https://github.com/aelrased/Nuvio-RD/releases
       ARCH: ${{ matrix.arch }}
       TARGET: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
       CARGO_INCREMENTAL: '0'
@@ -65,6 +74,14 @@ jobs:
           xcrun --sdk macosx --show-sdk-path
           xcrun --sdk macosx --find clang
       - name: Build the native executable
+        env:
+          TRAKT_CLIENT_ID: ${{ inputs.account && vars.TRAKT_CLIENT_ID || '' }}
+          TRAKT_REDIRECT_URI: ${{ inputs.account && vars.TRAKT_REDIRECT_URI || '' }}
+          SIMKL_CLIENT_ID: ${{ inputs.account && vars.SIMKL_CLIENT_ID || '' }}
+          MDBLIST_CLIENT_ID: ${{ inputs.account && vars.MDBLIST_CLIENT_ID || '' }}
+          PREMIUMIZE_CLIENT_ID: ${{ inputs.account && vars.PREMIUMIZE_CLIENT_ID || '' }}
+          IMDB_RATINGS_API_BASE_URL: ${{ inputs.account && vars.IMDB_RATINGS_API_BASE_URL || '' }}
+          TMDB_API_KEY: ${{ inputs.account && secrets.TMDB_API_KEY || '' }}
         run: bash ../../.github/scripts/build-unix.sh
       - name: Fetch the player and the engines, each by its pin
         run: python3 tools/package-native/stage_macos_runtime.py --arch "$ARCH" --output "$RUNNER_TEMP/runtime"

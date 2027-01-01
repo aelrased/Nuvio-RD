@@ -335,16 +335,16 @@ pub fn render(v: &mut Player, window: &mut Window, cx: &mut Context<Player>) -> 
         Page::Calendar => super::calendar::render(a, (width, height), window, cx),
         Page::Party => super::party::render(a, window, cx),
         Page::LibraryExtras(s) => super::library::view(s, a, width, window, cx),
-        Page::Starting => {
-            col()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .when_some(a.notice.clone(), |page, error| {
+        Page::Starting => match a.startup_picker.as_ref().filter(|_| a.loading) {
+            Some(picker) => super::profile_picker::render(&picker.state, a, window, cx),
+            None => col().size_full().items_center().justify_center().when_some(
+                a.notice.clone(),
+                |page, error| {
                     page.child(muted(error))
                         .child(button("retry", "Try again", cx, |v, cx| v.start_desktop(cx)))
-                })
-        }
+                },
+            ),
+        },
         Page::Auth => super::auth::render(a, width, height, cx).children(super::auth_server::button(a, cx)),
         Page::People(page) => super::people::render(page, a, (width, height), window, cx),
         Page::Profiles(s) => super::profile_picker::render(s, a, window, cx),

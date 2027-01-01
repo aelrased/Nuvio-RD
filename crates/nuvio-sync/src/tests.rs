@@ -944,6 +944,29 @@ mod profiles {
     }
 
     #[tokio::test]
+    async fn profile_pull_distinguishes_confirmed_profiles_from_offline_fallback() {
+        let server = MockServer::start().await;
+        let accounts = accounts(&server);
+        login(&server, &accounts, false).await;
+        let pull = || Mock::given(method("POST")).and(path("/rest/v1/rpc/sync_pull_profiles"));
+        let online = pull()
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([remote_profile(1, false, "a")])))
+            .mount_as_scoped(&server)
+            .await;
+        let (confirmed, fresh) = accounts.pull_profiles_with_status().await.unwrap();
+        assert!(fresh);
+        assert_eq!(confirmed.profiles.len(), 1);
+        drop(online);
+        pull()
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let (cached, fresh) = accounts.pull_profiles_with_status().await.unwrap();
+        assert!(!fresh);
+        assert_eq!(cached.profiles, confirmed.profiles);
+    }
+
+    #[tokio::test]
     async fn account_profiles_push_the_whole_list_and_pull_back() {
         let server = MockServer::start().await;
         let accounts = accounts(&server);

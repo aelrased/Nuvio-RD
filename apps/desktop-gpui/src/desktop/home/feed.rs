@@ -363,9 +363,10 @@ impl Player {
                     }
                 }
                 let empty_reply = loading && shown.items.is_empty();
-                if empty_reply {
-                    home.dismiss_placeholder(&id);
+                if loading {
+                    a.resolve_home_placeholder(&id, &shown.items);
                 }
+                let home = &mut a.home;
                 let changed = home
                     .feed
                     .loaded
@@ -389,8 +390,8 @@ impl Player {
             }
             HomeEvent::Failed(id) => {
                 home.feed.pending.remove(&id);
-                home.dismiss_placeholder(&id);
-                home.feed.failed.insert(id);
+                a.resolve_home_placeholder(&id, &[]);
+                a.home.feed.failed.insert(id);
                 self.publish_home_rows();
                 self.publish_home_hero(cx);
             }
@@ -486,18 +487,22 @@ impl Player {
     }
 }
 
-impl Home {
-    fn dismiss_placeholder(&self, id: &str) {
-        for &shelf in &self.shelves {
+impl Desktop {
+    fn resolve_home_placeholder(&self, id: &str, items: &[MetaPreview]) {
+        let home = &self.home;
+        for &shelf in &home.shelves {
             if let Shelf::Pending(source) = shelf
-                && self.feed.definitions[source].id.as_ref() == id
+                && home.feed.definitions[source].id.as_ref() == id
             {
-                self.rows.remove(&self.scroll, (0, source), ROWS_GAP);
+                let height = (!items.is_empty()).then(|| poster_shelf::home_height(self, items));
+                home.rows.resolve(&home.scroll, (0, source), height, ROWS_GAP);
                 break;
             }
         }
     }
+}
 
+impl Home {
     /// None means the current banner is still waiting for its source.
     fn catalog_slides(&mut self) -> Option<Vec<MetaPreview>> {
         let (feed, settings) = (&self.feed, &self.settings);
@@ -713,6 +718,43 @@ mod tests {
                 Shelf::Rail { index: 2, source: 5 },
             ]
         );
+    }
+
+    #[test]
+    fn shorter_shelves_above_the_viewport_keep_the_next_card_in_place() {
+        use nuvio_core::meta::PosterShape;
+        let mut a = Desktop::new();
+        a.home.feed = feed(&["wide", "square", "visible", "below"]);
+        a.home.shelves = a.home.feed.shelves(&[], &[]).1;
+        let page = &a.home.scroll;
+        let height = poster_shelf::home_height(&a, &[]);
+        let mut walk = a.home.rows.walk(page, None, poster_shelf::measures(&a), ROWS_GAP);
+        for source in 0..4 {
+            walk.reserved((0, source), height, div);
+        }
+        let third_top = 2. * (height + ROWS_GAP);
+        page.set_offset(gpui::point(px(0.), px(-third_top - 5.)));
+        let screen_y = |top: f32| top + f32::from(page.offset().y);
+        let before = screen_y(third_top);
+        let item = |poster_shape| MetaPreview {
+            poster_shape,
+            ..Default::default()
+        };
+
+        // The extra portrait beyond the rendered preview must not make this a tall row.
+        let mut wide = vec![item(PosterShape::Landscape); services::home::ROW_ITEMS];
+        wide.push(item(PosterShape::Poster));
+        a.resolve_home_placeholder("wide", &wide);
+        assert!((screen_y(third_top - 98.) - before).abs() < 0.01);
+
+        // A second reply before layout must use the updated position of the square shelf.
+        a.resolve_home_placeholder("square", &[item(PosterShape::Square)]);
+        assert!((screen_y(third_top - 98. - 85.) - before).abs() < 0.01);
+
+        let anchored = page.offset();
+        a.resolve_home_placeholder("visible", &wide);
+        a.resolve_home_placeholder("below", &wide);
+        assert_eq!(page.offset(), anchored);
     }
 
     #[test]

@@ -395,8 +395,11 @@ float4 background_color(PreparedBackground prepared, Background background, Boun
                 color = oklab_to_srgb(color);
             }
 
-            // Nuvio: GPUI's own dither went by the alpha.
-            color = dithered(color, position, seed);
+            // Nuvio: RGB noise on a black fade can only brighten it. The resulting
+            // half-level lift ends abruptly at the transparent edge of the player HUD.
+            if (any(prepared.color0.rgb != 0.0) || any(prepared.color1.rgb != 0.0)) {
+                color = dithered(color, position, seed);
+            }
             break;
         }
         case 2: {

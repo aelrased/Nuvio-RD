@@ -77,7 +77,16 @@ fn card(p: &NuvioProfile, editing: bool, a: &Desktop, cx: &Context<Player>) -> S
     let n = super::profile_switcher::label(p, cx);
     let i = p.profile_index;
     let locked = p.pin_enabled;
-    let (c, ground, picture) = super::profile_editor::face(p, 256, 50., a);
+    let starting = a.startup_picker.is_some();
+    let queued = a
+        .startup_picker
+        .as_ref()
+        .is_some_and(|picker| picker.queued() == Some(i));
+    let (c, ground, picture) = if starting {
+        (color(p), 0, None)
+    } else {
+        super::profile_editor::face(p, 256, 50., a)
+    };
     col()
         .id(("profile", i as usize))
         .role(Role::Button)
@@ -92,6 +101,7 @@ fn card(p: &NuvioProfile, editing: bool, a: &Desktop, cx: &Context<Player>) -> S
         .p(px(8.))
         .justify_start()
         .rounded(px(20.))
+        .when(queued, |card| card.bg(rgba(0xffffff26)))
         .cursor_pointer()
         .focus_visible(|s| s.bg(rgba(0xffffff12)))
         .child(
@@ -159,7 +169,12 @@ fn card(p: &NuvioProfile, editing: bool, a: &Desktop, cx: &Context<Player>) -> S
             cx.notify()
         }))
         .on_click(cx.listener(move |v, _, _, cx| {
-            if editing {
+            if starting {
+                if let Some(picker) = &mut v.app().startup_picker {
+                    picker.choose(i);
+                    cx.notify();
+                }
+            } else if editing {
                 v.edit_profile(Some(i), cx)
             } else {
                 v.enter_profile(i, n.clone(), locked, cx)
@@ -353,7 +368,9 @@ pub(super) fn render(
     let tablet = f32::from(window.viewport_size().width) >= 768.;
     let profile = preview(state, a.profile_hover);
     let tint = profile.map_or(FALLBACK_COLOR, color);
-    let backdrop = profile.and_then(|p| background(p, a, window, cx));
+    let backdrop = profile
+        .filter(|_| a.startup_picker.is_none())
+        .and_then(|p| background(p, a, window, cx));
 
     let mut cards: Vec<_> = state
         .profiles
@@ -437,24 +454,37 @@ pub(super) fn render(
         .child(div().h(px(if tablet { 28. } else { 48. })).flex_none())
         .child(list)
         .child(div().h(px(if tablet { 28. } else { 48. })).flex_none())
-        .child(action(
-            "manage-profiles",
-            if a.manage_profiles {
-                crate::locale::tr(cx, "action_done", "Done")
+        .child(if let Some(picker) = &a.startup_picker {
+            let status = if picker.queued().is_some() {
+                "Checking account… Select again to cancel"
             } else {
-                crate::locale::tr(cx, "profile_manage_profiles", "Manage Profiles")
-            },
-            a.manage_profiles,
-            Box::new(|v, cx| {
-                let a = v.app();
-                a.manage_profiles = !a.manage_profiles;
-                a.profile_hover = None;
-                a.selected_profile = None;
-                a.fields.pin.clear();
-                cx.notify()
-            }),
-            cx,
-        ));
+                "Checking account…"
+            };
+            center()
+                .h(px(39.))
+                .child(text(status.into(), 15., 19., FontWeight::MEDIUM, GREY))
+                .into_any_element()
+        } else {
+            action(
+                "manage-profiles",
+                if a.manage_profiles {
+                    crate::locale::tr(cx, "action_done", "Done")
+                } else {
+                    crate::locale::tr(cx, "profile_manage_profiles", "Manage Profiles")
+                },
+                a.manage_profiles,
+                Box::new(|v, cx| {
+                    let a = v.app();
+                    a.manage_profiles = !a.manage_profiles;
+                    a.profile_hover = None;
+                    a.selected_profile = None;
+                    a.fields.pin.clear();
+                    cx.notify()
+                }),
+                cx,
+            )
+            .into_any_element()
+        });
     div()
         .size_full()
         .relative()

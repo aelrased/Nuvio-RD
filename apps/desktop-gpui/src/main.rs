@@ -407,8 +407,6 @@ struct Player {
     restore_volume: f64,
     volume: player_volume::RememberedVolume,
     captions: Option<hud::caption_style::CaptionLook>,
-    /// Of the plain subtitles and of the ASS ones, which are saved apart.
-    captions_save: [Option<Task<()>>; 2],
     caption_fonts: hud::caption_style::CaptionFonts,
     captions_opacity: i32,
     shortcuts: shortcuts::Shortcuts,
@@ -558,7 +556,6 @@ impl Player {
             restore_volume: 1.0,
             volume: player_volume::RememberedVolume::new(None),
             captions: None,
-            captions_save: Default::default(),
             caption_fonts: Default::default(),
             captions_opacity: 100,
             shortcuts: Default::default(),

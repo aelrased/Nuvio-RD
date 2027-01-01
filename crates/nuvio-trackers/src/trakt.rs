@@ -14,10 +14,14 @@ use std::time::{Duration, Instant};
 
 pub const TRAKT_BASE_URL: &str = "https://api.trakt.tv";
 pub const TRAKT_API_VERSION: &str = "2";
-/// `TraktConfig.REDIRECT_URI` default used by the upstream desktop build.
-pub const TRAKT_REDIRECT_URI: &str = "nuvio://auth/trakt";
-/// `TraktConfig.DEVICE_ACTIVATE_URL`.
-pub const TRAKT_DEVICE_ACTIVATE_URL: &str = "https://trakt.tv/activate";
+const TRAKT_AUTH_URL: &str = "https://auth.trakt.tv";
+pub const TRAKT_DEVICE_ACTIVATE_URL: &str = "https://auth.trakt.tv/activate";
+
+/// Refresh requests use the URI registered for this build's Trakt application.
+pub const TRAKT_REDIRECT_URI: &str = match option_env!("TRAKT_REDIRECT_URI") {
+    Some(uri) if !uri.trim_ascii().is_empty() => uri.trim_ascii(),
+    _ => "nuvio://auth/trakt",
+};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MIN_SCROBBLE_INTERVAL_MS: i64 = 8_000;
 const SCROBBLE_PROGRESS_WINDOW: f32 = 1.5;
@@ -29,12 +33,11 @@ const SERVER_OVERLOADED_RETRY_DELAY_MS: u64 = 5_000;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TraktCredentials {
     pub client_id: String,
-    pub client_secret: String,
 }
 
 impl TraktCredentials {
     pub fn is_configured(&self) -> bool {
-        !self.client_id.trim().is_empty() && !self.client_secret.trim().is_empty()
+        !self.client_id.trim().is_empty()
     }
 }
 
@@ -555,6 +558,14 @@ impl TraktClient {
         }
     }
 
+    /// Trakt hosts OAuth separately. A custom API base keeps all requests on the test server.
+    fn auth_base_url(&self) -> &str {
+        match self.base_url.as_str() {
+            TRAKT_BASE_URL => TRAKT_AUTH_URL,
+            other => other,
+        }
+    }
+
     /// Keep comments out of the process-wide title cache when consuming them from a revocable
     /// profile session. The caller retains only the results owned by that live session.
     pub fn without_shared_comments_cache(mut self) -> Self {
@@ -618,7 +629,7 @@ impl TraktClient {
     }
 
     pub async fn request_device_code(&self, http: &HttpClient) -> Result<DeviceCodeResponse, String> {
-        let url = format!("{}/oauth/device/code", self.base_url);
+        let url = format!("{}/oauth/device/code", self.auth_base_url());
         let body = json!({ "client_id": self.credentials.client_id }).to_string();
         let response = http
             .request(
@@ -644,11 +655,10 @@ impl TraktClient {
         http: &HttpClient,
         device_code: &str,
     ) -> Result<DeviceTokenPoll, String> {
-        let url = format!("{}/oauth/device/token", self.base_url);
+        let url = format!("{}/oauth/device/token", self.auth_base_url());
         let body = json!({
             "code": device_code,
             "client_id": self.credentials.client_id,
-            "client_secret": self.credentials.client_secret,
         })
         .to_string();
         let response = http
@@ -693,19 +703,16 @@ impl TraktClient {
             .map_err(|error| error.to_string())
     }
 
-    /// Refresh-token request with the upstream body (`redirect_uri` included) and only
-    /// `Accept`/`Content-Type` headers (`TraktAuthRepository.kt:657-675, 926-932`), preserving
-    /// HTTP 400 as [`TraktTokenRefreshFailure::InvalidCredentials`].
+    /// Refresh the public client's single-use token. A rejected grant requires sign-in again.
     pub async fn refresh_token_outcome(
         &self,
         http: &HttpClient,
         refresh_token: &str,
     ) -> Result<TokenResponse, TraktTokenRefreshFailure> {
-        let url = format!("{}/oauth/token", self.base_url);
+        let url = format!("{}/oauth/token", self.auth_base_url());
         let body = json!({
             "refresh_token": refresh_token,
             "client_id": self.credentials.client_id,
-            "client_secret": self.credentials.client_secret,
             "redirect_uri": TRAKT_REDIRECT_URI,
             "grant_type": "refresh_token",
         })
@@ -731,14 +738,13 @@ impl TraktClient {
     }
 
     pub async fn revoke_token(&self, http: &HttpClient, access_token: &str) -> Result<(), String> {
-        let url = format!("{}/oauth/revoke", self.base_url);
+        let url = format!("{}/oauth/revoke", self.auth_base_url());
         let body = json!({
             "token": access_token,
             "client_id": self.credentials.client_id,
-            "client_secret": self.credentials.client_secret,
         })
         .to_string();
-        let _ = http
+        let response = http
             .request(
                 "POST",
                 &url,
@@ -748,6 +754,12 @@ impl TraktClient {
             )
             .await
             .map_err(|e| e.to_string())?;
+        if !(200..300).contains(&response.status) {
+            return Err(format!(
+                "Trakt token revocation failed (HTTP {})",
+                response.status
+            ));
+        }
         Ok(())
     }
 
@@ -1307,7 +1319,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refresh_token_request_and_400_outcome_match_upstream() {
+    async fn refresh_uses_public_client_and_handles_rejected_grant() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -1349,19 +1361,15 @@ mod tests {
             assert!(header_names.contains(&"content-type".to_string()));
             assert!(!header_names.iter().any(|name| name.starts_with("trakt-api-")));
             let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap_or("")).unwrap();
-            let mut keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
-            keys.sort_unstable();
             assert_eq!(
-                keys,
-                vec![
-                    "client_id",
-                    "client_secret",
-                    "grant_type",
-                    "redirect_uri",
-                    "refresh_token"
-                ]
+                body,
+                json!({
+                    "client_id": "client-id-placeholder",
+                    "refresh_token": "refresh-placeholder",
+                    "grant_type": "refresh_token",
+                    "redirect_uri": TRAKT_REDIRECT_URI,
+                })
             );
-            assert_eq!(body["redirect_uri"], TRAKT_REDIRECT_URI);
             let reply = r#"{"access_token":"acc","refresh_token":"ref","token_type":"bearer","expires_in":7776000,"created_at":1765900000}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
@@ -1374,7 +1382,6 @@ mod tests {
             format!("http://127.0.0.1:{}", addr.port()),
             TraktCredentials {
                 client_id: "client-id-placeholder".into(),
-                client_secret: "client-secret-placeholder".into(),
             },
         );
         let refreshed = client.refresh_token(&http, "refresh-placeholder").await.unwrap();
@@ -1390,7 +1397,6 @@ mod tests {
             rejected,
             TraktCredentials {
                 client_id: "client-id-placeholder".into(),
-                client_secret: "client-secret-placeholder".into(),
             },
         );
         assert_eq!(
@@ -1438,16 +1444,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn public_client_uses_dedicated_auth_host() {
+        assert!(!TraktCredentials::default().is_configured());
+        assert!(
+            !TraktCredentials {
+                client_id: "   ".into()
+            }
+            .is_configured()
+        );
+        let credentials = TraktCredentials {
+            client_id: "cid".into(),
+        };
+        assert!(credentials.is_configured());
+        let client = TraktClient::new(credentials);
+        assert_eq!(client.auth_base_url(), "https://auth.trakt.tv");
+        assert_eq!(client.base_url, "https://api.trakt.tv");
+        assert_eq!(TRAKT_DEVICE_ACTIVATE_URL, "https://auth.trakt.tv/activate");
+    }
+
     #[tokio::test]
     async fn device_oauth_and_scrobble_work_against_mock_http() {
         let polls = Arc::new(AtomicUsize::new(0));
         let polls_clone = Arc::clone(&polls);
-        let base = start_mock_server(move |path, _body| match path {
-            "/oauth/device/code" => (
-                200,
-                r#"{"device_code":"dev-1","user_code":"ABCD-1234","verification_url":"https://trakt.tv/activate","expires_in":600,"interval":5}"#.into(),
-            ),
+        let base = start_mock_server(move |path, body| match path {
+            "/oauth/device/code" => {
+                assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({"client_id":"cid"}));
+                (200, r#"{"device_code":"dev-1","user_code":"ABCD-1234","expires_in":600,"interval":5}"#.into())
+            }
+            "/oauth/revoke" => {
+                assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({"client_id":"cid","token":"acc-1"}));
+                (200, "{}".into())
+            }
             "/oauth/device/token" => {
+                assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({"client_id":"cid","code":"dev-1"}));
                 let n = polls_clone.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     (400, "{}".into())
@@ -1472,7 +1502,6 @@ mod tests {
             base,
             TraktCredentials {
                 client_id: "cid".into(),
-                client_secret: "csec".into(),
             },
         );
         let code = client.request_device_code(&http).await.unwrap();
@@ -1508,6 +1537,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sent.status, 201);
+        client.revoke_token(&http, &token.access_token).await.unwrap();
     }
 
     /// TRR-04: only `device_code` and `user_code` are required; `verification_url`,
@@ -1588,7 +1618,6 @@ mod tests {
             base,
             TraktCredentials {
                 client_id: "client-id-placeholder".into(),
-                client_secret: "client-secret-placeholder".into(),
             },
         );
         assert_eq!(
@@ -1656,7 +1685,6 @@ mod tests {
             base,
             TraktCredentials {
                 client_id: "cid".into(),
-                client_secret: "csec".into(),
             },
         );
         let item = TraktScrobbleItem::Movie {
@@ -1760,7 +1788,6 @@ mod tests {
             format!("http://{addr}"),
             TraktCredentials {
                 client_id: "cid".into(),
-                client_secret: "sec".into(),
             },
         );
         let page = client
@@ -1806,7 +1833,6 @@ mod tests {
             base,
             TraktCredentials {
                 client_id: "cid".into(),
-                client_secret: "sec".into(),
             },
         )
     }

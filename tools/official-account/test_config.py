@@ -54,6 +54,8 @@ class NativeBuild(unittest.TestCase):
                     target = root / "target"
                     env = dict(self.env, RUNNER_OS=system, RUNNER_ARCH=arch, TARGET=triple,
                                RUNNER_TEMP=str(root), CARGO_TARGET_DIR=str(target))
+                    settings = {name: "fixture-" + name for name in m.OPTIONAL_SETTINGS} if profile == "dist" else {}
+                    env.update({name: " " + settings.get(name, "") + " " for name in m.OPTIONAL_SETTINGS})
                     program = "nuvio-gpui.exe" if system == "Windows" else "nuvio-gpui"
                     binary = target / triple / profile / program
 
@@ -64,6 +66,7 @@ class NativeBuild(unittest.TestCase):
                         self.assertEqual(env["SUPABASE_URL"], URL)
                         self.assertEqual(env["SUPABASE_ANON_KEY"], KEY)
                         self.assertEqual(env["SUPABASE_FALLBACK_URL"], "")
+                        self.assertEqual({k: env[k] for k in m.OPTIONAL_SETTINGS if k in env}, settings)
                         binary.parent.mkdir(parents=True)
                         binary.write_bytes((URL + KEY).encode())
 
@@ -72,6 +75,7 @@ class NativeBuild(unittest.TestCase):
                           mock.patch.object(m.subprocess, "run", build)):
                         m.main(profile)
                         self.assertNotIn("SUPABASE_ANON_KEY", os.environ)
+                        self.assertNotIn("fixture-", str(m.print.call_args_list))
                     if system == "Windows":
                         staged = root / "official-account-artifact" / "nuvio-gpui-account-enabled.exe"
                         self.assertEqual(staged.read_bytes(), binary.read_bytes())

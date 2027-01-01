@@ -20,12 +20,17 @@ impl Desktop {
     ) -> tokio::sync::oneshot::Receiver<T> {
         let before = self.native_settings.saving.take();
         let (done, result) = tokio::sync::oneshot::channel();
-        self.native_settings.saving = Some(rt().spawn(async move {
-            if let Some(before) = before {
-                let _ = before.await;
-            }
-            let _ = tokio::task::spawn_blocking(move || done.send(work())).await;
-        }));
+        self.native_settings.saving = Some(
+            rt().spawn(async move {
+                if let Some(before) = before {
+                    before.await;
+                }
+                let _ = tokio::task::spawn_blocking(move || done.send(work())).await;
+            })
+            .map(|_| ())
+            .boxed()
+            .shared(),
+        );
         result
     }
 }
@@ -87,14 +92,20 @@ impl Player {
 
     /// Changes saved settings. Without the page's values there is nothing on screen to change.
     pub(super) fn save_settings(&mut self, writes: Vec<Write>, cx: &mut Context<Self>) {
-        let a = self.app();
-        let Some(data) = a.data.clone() else { return };
-        if a.setting_values().is_none() {
-            return;
+        if self.app().setting_values().is_some() {
+            self.save_profile_settings(writes, cx);
         }
-        a.native_settings.changes += 1;
-        if let Some(values) = a.native_settings.values.as_mut() {
-            values.apply(&writes);
+    }
+
+    /// The player edits captions even when no Settings page has been opened.
+    pub(crate) fn save_profile_settings(&mut self, writes: Vec<Write>, cx: &mut Context<Self>) {
+        let Some(a) = self.desktop.as_mut() else { return };
+        let Some(data) = a.data.clone() else { return };
+        if a.setting_values().is_some() {
+            a.native_settings.changes += 1;
+            if let Some(values) = a.native_settings.values.as_mut() {
+                values.apply(&writes);
+            }
         }
         // What the rest of the app keeps in memory.
         for (key, value) in &writes {
@@ -104,7 +115,15 @@ impl Player {
                 open.engines.allow_torrents(value.as_deref() == Some("true"));
             }
         }
+        let captions = writes
+            .iter()
+            .any(|(key, _)| nuvio_core::subtitle_style::KEYS.contains(key));
         let saving = a.after_saving(move || data.write_settings(&writes));
+        // Stream startup, profile switches and shutdown all wait for these writes.
+        if captions && let Some(write) = a.native_settings.saving.clone() {
+            a.finishing.retain(|prev| prev.clone().now_or_never().is_none());
+            a.finishing.push(write);
+        }
         cx.spawn(async move |this, cx| {
             let Ok(Err(error)) = saving.await else { return };
             let _ = this.update(cx, |v, cx| {

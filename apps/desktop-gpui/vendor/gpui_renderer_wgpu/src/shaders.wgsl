@@ -486,8 +486,11 @@ fn background_color(prepared: PreparedBackground, background: Background, bounds
                 color = srgba_to_linear(color);
             }
 
-            // Nuvio: GPUI's own dither went by the alpha.
-            color = dithered(color, position, seed);
+            // Nuvio: RGB noise on a black fade can only brighten it. The resulting
+            // half-level lift ends abruptly at the transparent edge of the player HUD.
+            if (any(prepared.color0.rgb != vec3<f32>(0.0)) || any(prepared.color1.rgb != vec3<f32>(0.0))) {
+                color = dithered(color, position, seed);
+            }
         }
         case 2u: {
             // pattern slash

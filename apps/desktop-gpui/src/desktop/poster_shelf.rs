@@ -178,10 +178,14 @@ pub(super) struct Room<'a> {
     pub(super) page: &'a ScrollHandle,
 }
 
-/// Match a pending row to the profile's usual posters and label lines.
-pub(super) fn home_height(a: &Desktop) -> f32 {
+fn home_items(items: &[MetaPreview]) -> &[MetaPreview] {
+    &items[..items.len().min(services::home::ROW_ITEMS)]
+}
+
+/// Pending rows use the profile's usual shape. Reserve the date line even when a year is missing.
+pub(super) fn home_height(a: &Desktop, items: &[MetaPreview]) -> f32 {
     let look = look(a);
-    let mut height = 32. + 10. + look.height + 12.;
+    let mut height = 32. + 10. + row_card_height(look, home_items(items)) + 12.;
     if !a.data.as_ref().is_some_and(|d| d.poster.hide_labels_enabled) {
         height += 6. + lines::height(15.12, 21.6);
         if !look.landscape {
@@ -189,6 +193,14 @@ pub(super) fn home_height(a: &Desktop) -> f32 {
         }
     }
     height
+}
+
+fn row_card_height(look: Look, items: &[MetaPreview]) -> f32 {
+    items
+        .iter()
+        .map(|item| shaped(look, item).height)
+        .reduce(f32::max)
+        .unwrap_or(look.height)
 }
 
 pub(super) fn rail(
@@ -206,11 +218,11 @@ pub(super) fn rail(
     });
     let head = header(("shelf-head", index), title, room.pad, open, a, cx);
     let shelf = Shelf {
-        items: &rail.items[..rail.items.len().min(services::home::ROW_ITEMS)],
+        items: home_items(&rail.items),
         ..of(rail, index)
     };
-    // A missing release year should not move the shelf below this one.
-    row(shelf, head, room, a, cx).min_h(px(home_height(a)))
+    let height = home_height(a, shelf.items);
+    row(shelf, head, room, a, cx).min_h(px(height))
 }
 
 /// A row with everything a search found, which leads nowhere else.
@@ -335,5 +347,25 @@ mod tests {
         assert_eq!(size(wide, PosterShape::Square), (288., 163., true));
         assert_eq!(preview_limit(1200., 28., 176.), 18);
         assert_eq!(preview_limit(5000., 28., 176.), 27);
+    }
+
+    #[test]
+    fn a_row_reserves_the_height_of_its_own_poster_shapes() {
+        use nuvio_core::meta::PosterShape;
+        let item = |poster_shape| MetaPreview {
+            poster_shape,
+            ..Default::default()
+        };
+        let portrait = Look::shelf(176., false);
+        assert_eq!(row_card_height(portrait, &[item(PosterShape::Landscape)]), 163.);
+        assert_eq!(row_card_height(portrait, &[item(PosterShape::Square)]), 176.);
+        assert_eq!(
+            row_card_height(
+                portrait,
+                &[item(PosterShape::Landscape), item(PosterShape::Poster)]
+            ),
+            261.
+        );
+        assert_eq!(row_card_height(portrait, &[]), 261.);
     }
 }

@@ -623,20 +623,19 @@ impl HttpClient {
         })
     }
 
-    /// Streaming download to a file with a hard byte limit, used for the pinned speech model assets.
-    /// Mirrors `DesktopAsrModel.fetch`/`saveVerified`: at most 5 manual redirects, only HTTP 200
-    /// accepted, no total timeout and exact user-visible failure strings.
-    pub async fn download_to_file(
+    /// Open a streaming HTTP 200 response. Validate the initial URL and every
+    /// redirect before any request is sent. The caller limits the body size.
+    pub async fn download_response(
         &self,
         url: &str,
-        path: &Path,
-        max_bytes: usize,
-        mut on_bytes: impl FnMut(u64),
-    ) -> Result<u64, String> {
-        use std::io::Write;
+        allowed: impl Fn(&reqwest::Url) -> bool,
+    ) -> Result<reqwest::Response, String> {
         let mut location = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
         let mut redirects = 0;
-        let mut response = loop {
+        let response = loop {
+            if !allowed(&location) {
+                return Err("untrusted download destination".into());
+            }
             let current = self
                 .download
                 .get(location.clone())
@@ -661,6 +660,21 @@ impl HttpClient {
         if response.status().as_u16() != 200 {
             return Err(format!("HTTP {}", response.status().as_u16()));
         }
+        Ok(response)
+    }
+
+    /// Streaming download to a file with a hard byte limit, used for the pinned speech model assets.
+    /// Mirrors `DesktopAsrModel.fetch`/`saveVerified`: at most 5 manual redirects, only HTTP 200
+    /// accepted, no total timeout and exact user-visible failure strings.
+    pub async fn download_to_file(
+        &self,
+        url: &str,
+        path: &Path,
+        max_bytes: usize,
+        mut on_bytes: impl FnMut(u64),
+    ) -> Result<u64, String> {
+        use std::io::Write;
+        let mut response = self.download_response(url, |_| true).await?;
         let mut file = std::fs::File::create(path).map_err(|error| error.to_string())?;
         let mut written = 0u64;
         while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {

@@ -282,6 +282,21 @@ pub struct TrackingStatus {
     pub mdblist: bool,
 }
 
+/// Keep the player and Settings on the same per-field writes. A stale copy of an
+/// unrelated field must not undo changes made by another device.
+pub(crate) fn caption_changes(
+    before: &nuvio_core::subtitle_style::SubtitleStyleState,
+    after: &nuvio_core::subtitle_style::SubtitleStyleState,
+) -> Vec<super::setting_values::Write> {
+    after
+        .storage_values()
+        .into_iter()
+        .zip(before.storage_values())
+        .filter(|(new, old)| new != old)
+        .map(|((key, value), _)| (key, Some(value)))
+        .collect()
+}
+
 impl Data {
     pub(crate) fn preference(&self, key: &str) -> Result<Option<String>> {
         self.db
@@ -294,22 +309,6 @@ impl Data {
             Some(val) => self.db.set_setting(&key, val).map_err(err),
             None => self.db.remove_setting(&key).map_err(err),
         }
-    }
-
-    /// `setSubtitleStyle` / `setAssSubtitleStyle`.
-    pub(crate) fn save_caption_look(
-        &self,
-        ass: bool,
-        look: &crate::hud::caption_style::CaptionLook,
-    ) -> Result<()> {
-        use nuvio_core::subtitle_style::ASS_STYLE_KEY;
-        if ass {
-            return self.put_preference(ASS_STYLE_KEY, Some(&look.ass.normalized().encode_ass()));
-        }
-        for (key, value) in look.plain.normalized().storage_values() {
-            self.put_preference(key, Some(&value))?;
-        }
-        Ok(())
     }
 
     pub(crate) fn save_native_resize_mode(&self, mode: nuvio_core::ResizeMode) -> Result<()> {
@@ -496,6 +495,45 @@ impl Data {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[test]
+    fn custom_captions_survive_database_reopen_and_stay_profile_scoped() {
+        use nuvio_core::subtitle_style::{ASS_STYLE_KEY, SubtitleStyleState};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.db");
+        let open = |profile| {
+            Data::new(
+                Arc::new(nuvio_storage::Database::open(&path).unwrap()),
+                profile,
+                1,
+            )
+            .unwrap()
+        };
+        let original = SubtitleStyleState::default();
+        let mut plain = original.clone();
+        plain.appearance.font_id = "custom-01234567-89ab-cdef-0123-456789abcdef".into();
+        plain.appearance.shadow_enabled = true;
+        plain.appearance.shadow_opacity = 95;
+        plain.appearance.shadow_size = 6;
+        plain.font_size_sp = 24;
+        plain.bold = true;
+        let mut ass = original.clone();
+        ass.appearance.customize_ass = true;
+        ass.appearance.shadow_enabled = true;
+        ass.font_size_sp = 16;
+        {
+            let profile = open(1);
+            let mut writes = caption_changes(&original, &plain);
+            writes.push((ASS_STYLE_KEY, Some(ass.encode_ass())));
+            profile.write_settings(&writes).unwrap();
+        }
+        let prefs = open(1).native_playback_settings().unwrap();
+        assert_eq!(prefs.plain_subtitle_style, plain);
+        assert_eq!(prefs.ass_subtitle_style, ass);
+        let other = open(2).native_playback_settings().unwrap();
+        assert_eq!(other.plain_subtitle_style, original);
+        assert_eq!(other.ass_subtitle_style, original);
+    }
+
     #[test]
     fn stored_playback_values_match_fallback_and_stay_profile_scoped() {
         let db = Arc::new(nuvio_storage::Database::open_in_memory().unwrap());

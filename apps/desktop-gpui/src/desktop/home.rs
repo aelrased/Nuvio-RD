@@ -265,7 +265,7 @@ pub(super) fn rows(a: &Desktop, width: f32, pad: f32, cx: &Context<Player>) -> V
     let look = super::poster_shelf::measures(a);
     let ahead = a.spatial.page_ahead();
     let mut walk = a.home.rows.walk(&a.home.scroll, ahead, look, ROWS_GAP);
-    let placeholder_height = super::poster_shelf::home_height(a);
+    let placeholder_height = super::poster_shelf::home_height(a, &[]);
     let room = super::poster_shelf::Room {
         width,
         pad,

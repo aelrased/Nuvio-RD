@@ -15,8 +15,6 @@ fn configured_client() -> Option<TraktClient> {
     }
     Some(TraktClient::new(TraktCredentials {
         client_id: client_id.into(),
-        // Reading comments with an already-authorized access token uses no client secret.
-        client_secret: String::new(),
     }))
 }
 
@@ -154,7 +152,6 @@ mod tests {
             base,
             TraktCredentials {
                 client_id: "fixture-client".into(),
-                client_secret: String::new(),
             },
         );
         let saved = serde_json::json!({"accessToken":"fixture-token","refreshToken":"fixture-refresh",

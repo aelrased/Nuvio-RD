@@ -23,7 +23,7 @@ defaults:
     working-directory: apps/desktop-gpui
 jobs:
   unit:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'unit' || inputs.suite == 'all')
+    if: github.repository == 'aelrased/Nuvio-RD' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'unit' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -51,6 +51,7 @@ jobs:
           python3 -B -m unittest discover -s tools/package-native/windows-shaders
           python3 -B tools/test_profile_report.py
           python3 -B ../../tools/official-account/test_config.py
+          python3 -B ../../.github/scripts/test_publish_beta.py
           python3 -B ../../tools/msys2-siglevel/test_sigpolicy.py
           python3 -B tools/test_architecture.py
           cargo fetch --locked --target x86_64-unknown-linux-gnu
@@ -69,7 +70,7 @@ jobs:
           cargo test --locked --bin nuvio-gpui -- --ignored --test-threads=1 \
             real_desktop_download_file_decodes real_desktop_media_server_
   services:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'unit' || inputs.suite == 'all')
+    if: github.repository == 'aelrased/Nuvio-RD' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'unit' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     defaults:
@@ -86,7 +87,7 @@ jobs:
           cargo test --workspace --locked
   native:
     name: Native build (${{ matrix.os }})
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name == 'push' || github.event_name == 'pull_request')
+    if: github.repository == 'aelrased/Nuvio-RD' && (github.event_name == 'push' || github.event_name == 'pull_request')
     strategy:
       fail-fast: false
       matrix:
@@ -95,7 +96,7 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: '0'
-      NUVIO_GPUI_RELEASE_PAGE: https://github.com/haaihond/NuvioDesktop-rs/releases
+      NUVIO_GPUI_RELEASE_PAGE: https://github.com/aelrased/Nuvio-RD/releases
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -144,7 +145,7 @@ jobs:
           test -n "$(uuid target/debug/nuvio-gpui)"
           test "$(uuid target/debug/nuvio-gpui)" = "$(uuid "$app/MacOS/Nuvio RD")"
   quality:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && (inputs.suite == 'quality' || inputs.suite == 'all')
+    if: github.repository == 'aelrased/Nuvio-RD' && (inputs.suite == 'quality' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -159,7 +160,7 @@ jobs:
         if: "!cancelled() && steps.setup.outcome == 'success'"
         run: cargo clippy --locked --all-targets -- -D warnings
   journeys:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'journeys' || inputs.suite == 'all')
+    if: github.repository == 'aelrased/Nuvio-RD' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'journeys' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -170,7 +171,7 @@ jobs:
       - name: Exercise offscreen app journeys against isolated synthetic services
         run: bash ../../tools/functional-journeys/verify-functional-journeys.sh
   login:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'login' || inputs.suite == 'all')
+    if: github.repository == 'aelrased/Nuvio-RD' && (github.event_name == 'push' || github.event_name == 'pull_request' || inputs.suite == 'login' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -201,7 +202,7 @@ jobs:
       - name: Verify the native login form and a synthetic password grant offline
         run: bash ../../.github/scripts/linux-smoke.sh login "$CARGO_TARGET_DIR/debug/nuvio-gpui"
   visual:
-    if: github.repository == 'haaihond/NuvioDesktop-rs' && github.event_name == 'workflow_dispatch' && (inputs.suite == 'visual' || inputs.suite == 'all')
+    if: github.repository == 'aelrased/Nuvio-RD' && github.event_name == 'workflow_dispatch' && (inputs.suite == 'visual' || inputs.suite == 'all')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

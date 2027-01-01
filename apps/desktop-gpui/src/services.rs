@@ -187,9 +187,9 @@ impl Host {
     /// The profiles of whoever is signed in, if anyone is. When the account service does not answer
     /// it goes on with what it knows, as the release does: each request renews the session once the
     /// service is there again.
-    pub async fn restore(&self) -> Result<Option<ProfileState>> {
+    pub async fn restore(&self) -> Result<Option<(ProfileState, bool)>> {
         let Self::Cloud(a, _) = self else {
-            return Ok(Some(ProfileState::default()));
+            return Ok(Some((ProfileState::default(), false)));
         };
         let renewed = a.refresh_if_due().await;
         if a.current_user().await.is_none() {
@@ -199,14 +199,14 @@ impl Host {
             };
         }
         let Err(why) = renewed else {
-            return self.profiles().await.map(Some);
+            return a.pull_profiles_with_status().await.map(Some).map_err(err);
         };
         let known = a.profile_state().await.map_err(err)?;
         if known.profiles.is_empty() {
             return Err(err(why));
         }
         log::warn!("starting without the account service: {why}");
-        Ok(Some(known))
+        Ok(Some((known, false)))
     }
     pub async fn profiles(&self) -> Result<ProfileState> {
         match self {

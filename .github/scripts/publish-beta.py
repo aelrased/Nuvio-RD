@@ -1,4 +1,4 @@
-"""Publish a reviewed GitHub prerelease draft from the trusted dist builds of each platform."""
+"""Plan and publish a beta using only installers from the current desktop workflow."""
 import hashlib
 import json
 import os
@@ -8,23 +8,24 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import zipfile
 
-REPO = "haaihond/NuvioDesktop-rs"
+REPO = "aelrased/Nuvio-RD"
 DESKTOP = Path("apps/desktop-gpui")
-# The workflow of each platform, and which files are in each of its artifacts.
+# Exact contents of the reusable workflows’ installer artifacts.
 PLATFORMS = {
-    "windows": ("windows-installer.yml", {"windows-x64-installer": ["Nuvio RD-{}-x64-Setup.exe"]}),
-    "linux": ("linux-native.yml", {
+    "windows": {"windows-x64-installer": ["Nuvio RD-{}-x64-Setup.exe"]},
+    "linux": {
         "linux-amd64-all": ["nuvio-rd_{}_amd64.deb", "nuvio-rd-{}.x86_64.rpm", "Nuvio RD-{}-x86_64.AppImage",
                             "Nuvio RD-{}-x86_64.AppImage.zsync"],
         "linux-amd64-flatpak": ["Nuvio RD-{}-x86_64.flatpak"],
-    }),
-    "macos": ("build-macos.yml", {
+    },
+    "macos": {
         "macos-arm64-dmg": ["Nuvio RD-{}-arm64.dmg"],
         "macos-x86_64-dmg": ["Nuvio RD-{}-x86_64.dmg"],
-    }),
+    },
 }
 
 
@@ -42,24 +43,105 @@ def checksum(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def validate_source(source, tests):
-    # Allow a passing test-only follow-up on the same application and packaging code.
-    run = api(f"actions/runs/{tests}")
-    check(run["path"] == ".github/workflows/run-tests.yml" and run["event"] == "push"
-          and run["head_branch"] == "main" and run["head_repository"]["full_name"] == REPO
-          and run["conclusion"] == "success", "Expected successful main CI")
-    for sha in {run["head_sha"], os.environ["GITHUB_SHA"]}:
-        if sha == source:
-            continue
-        diff = api(f"compare/{source}...{sha}")
-        check(diff["status"] == "ahead" and len(diff["files"]) < 300, "Unexpected source revision")
-        for file in diff["files"]:
-            for name in {file["filename"], file.get("previous_filename", file["filename"])}:
-                check(name in {".github/beta.json", ".github/workflows/publish-beta.yml",
-                               ".github/scripts/publish-beta.py", "docs/publishing.md",
-                               "tools/desktop-smoke/verify-startup-wayland.sh"}
-                      or re.fullmatch(r"crates/[^/]+/tests/[^/]+\.rs", name),
-                      f"Rebuild after changing {name}")
+def version():
+    value = tomllib.loads((DESKTOP / "Cargo.toml").read_text())["package"]["version"]
+    check(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?", value), "Expected a numbered version")
+    packages = tomllib.loads((DESKTOP / "Cargo.lock").read_text())["package"]
+    check([p["version"] for p in packages if p["name"] == "nuvio-gpui"] == [value],
+          "Update the desktop Cargo.lock to match Cargo.toml")
+    return value
+
+
+def bump():
+    current = version()
+    prefix, number = current.rsplit(".", 1)
+    upcoming = f"{prefix}.{int(number) + 1}"
+    files = {}
+    for path in [DESKTOP / "Cargo.toml", DESKTOP / "Cargo.lock"]:
+        data = path.read_bytes()
+        field = f'version = "{current}"'.encode()
+        check(data.count(field) == 1, f"Ambiguous version in {path}")
+        files[path] = data.replace(field, f'version = "{upcoming}"'.encode())
+    for path, data in files.items():
+        path.write_bytes(data)
+    print(f"Prepared v{upcoming}. Review the changes before committing.")
+
+
+def validate_request(mode, target, confirmation, event, tag):
+    check(mode in {"build-only", "dry-run", "draft", "publish"}, "Invalid release mode")
+    check(target in {"all", *PLATFORMS}, "Invalid platform")
+    check(mode == "build-only" or target == "all", "A release needs every platform")
+    if event == "push":
+        check(mode == "publish" and confirmation.strip() == "Publish beta " + tag,
+              "Expected the exact publication commit message")
+    else:
+        check(event == "workflow_dispatch", "Unexpected release event")
+        if mode == "publish":
+            check(confirmation.strip() == tag, f"Enter {tag} to publish")
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def notes(value, source):
+    tag = "v" + value
+    repo = "https://github.com/" + REPO
+    download = f"{repo}/releases/download/{tag}"
+    previous = git("tag", "--merged", source, "--list", "v[0-9]*", "--sort=-version:refname").splitlines()
+    previous = next((t for t in previous if re.fullmatch(r"v\d+\.\d+\.\d+(?:-beta\.\d+)?", t) and t != tag), None)
+    highlights = Path(f"docs/releases/{value}.md")
+    if highlights.exists():
+        changes = highlights.read_text(encoding="utf-8").strip()
+    else:
+        span = f"{previous}..{source}" if previous else source
+        changes = git("log", "--no-merges", "--max-count=40", "--format=- %s", span, "--", "apps", "crates", "assets")
+    check(changes, "No changes for the release notes")
+    compare = f"[All changes since {previous}]({repo}/compare/{previous}...{tag})" if previous else ""
+    template = Path(".github/beta-notes.md").read_text(encoding="utf-8")
+    return template.format(value=value, number=value.split(".")[-1], tag=tag, source=source,
+                           short=source[:7], repo=repo, download=download, changes=changes, compare=compare).strip()
+
+
+def ensure_untagged(tag):
+    refs = api(f"git/matching-refs/tags/{tag}")
+    check(all(r["ref"] != "refs/tags/" + tag for r in refs), f"{tag} already exists")
+
+
+def plan(value, source):
+    mode, target = os.environ["MODE"], os.environ["TARGET"]
+    tag = "v" + value
+    validate_request(mode, target, os.getenv("CONFIRMATION", ""), os.environ["GITHUB_EVENT_NAME"], tag)
+    summary = [f"## {tag} · {mode} · {target}", f"Source `{source}` · dist · Nuvio sign-in enabled"]
+    for service in ("Trakt", "Simkl", "MDBList", "Premiumize", "Ratings", "TMDB"):
+        status = "configured" if os.environ["HAS_" + service.upper()] == "true" else "unset"
+        summary.append(f"- {service} — {status}")
+        print(f"{service}: {status}")
+    if mode != "build-only":
+        ensure_untagged(tag)
+        summary.extend(["", "## Release notes preview", notes(value, source)])
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+        print("\n".join(summary), file=out)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print(f"mode={mode}\ntarget={target}\ntag={tag}", file=out)
+
+
+def validate_ci(source):
+    # CI runs in parallel with packaging. Never substitute a passing run from a nearby revision.
+    path = f"actions/workflows/run-tests.yml/runs?branch=main&event=push&head_sha={source}&per_page=1"
+    for attempt in range(31):
+        runs = api(path)["workflow_runs"]
+        if runs:
+            run = runs[0]
+            check(run["path"] == ".github/workflows/run-tests.yml" and run["event"] == "push"
+                  and run["head_branch"] == "main" and run["head_repository"]["full_name"] == REPO
+                  and run["head_sha"] == source, "Unexpected CI run")
+            if run["status"] == "completed":
+                check(run["conclusion"] == "success", "Main CI failed. Fix CI before publishing.")
+                return
+        if attempt < 30:
+            time.sleep(15)
+    raise SystemExit("Waiting for main CI timed out. Rerun this job after CI succeeds.")
 
 
 def inspect_package(file, version):
@@ -93,26 +175,23 @@ def inspect_package(file, version):
                   "Unexpected Debian package metadata")
 
 
-def collect(base, platform, run_id, source, version):
-    workflow, artifacts = PLATFORMS[platform]
+def collect(base, platforms, source, version):
+    # The caller's needs graph checks job success. Its own run is still in progress.
+    run_id = os.environ["GITHUB_RUN_ID"]
     run = api(f"actions/runs/{run_id}")
     check(run["head_sha"] == source and run["head_branch"] == "main"
-          and run["head_repository"]["full_name"] == REPO and run["event"] == "workflow_dispatch"
-          and run["path"] == ".github/workflows/" + workflow, f"Unexpected {platform} build")
-    if run["conclusion"] != "success":
-        # The account-screen check is repeated against this exact DEB on a read-only runner.
-        check(platform == "linux" and run["conclusion"] == "failure", f"Unsuccessful {platform} build")
-        jobs = api(f"actions/runs/{run_id}/jobs")["jobs"]
-        failed = [s["name"] for job in jobs for s in job["steps"] if s["conclusion"] not in {"success", "skipped"}]
-        check(failed == ["Check the expected start screen and shutdown on Wayland"], "Other Linux failure")
-    entries = api(f"actions/runs/{run_id}/artifacts")["artifacts"]
-    return [file for stem, templates in artifacts.items()
+          and run["head_repository"]["full_name"] == REPO and run["event"] == os.environ["GITHUB_EVENT_NAME"]
+          and run["path"] == ".github/workflows/desktop-release.yml", "Unexpected build origin")
+    entries = api(f"actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+    return [file for platform in platforms for stem, templates in PLATFORMS[platform].items()
             for file in unpack(base, entries, f"{stem}-account-dist-{source}", [t.format(version) for t in templates],
                                version)]
 
 
 def unpack(base, entries, title, names, version):
-    artifact, = [a for a in entries if a["name"] == title and not a["expired"]]
+    matches = [a for a in entries if a["name"] == title and not a["expired"]]
+    check(len(matches) == 1, f"Expected exactly one current artifact named {title}")
+    artifact = matches[0]
     zip_path = base / (title + ".zip")
     with zip_path.open("wb") as target:
         subprocess.run(["gh", "api", f"repos/{REPO}/actions/artifacts/{artifact['id']}/zip"],
@@ -145,30 +224,29 @@ def debian(files):
     return package
 
 
-def publish(base, spec):
-    version, source, runs = spec["version"], spec["source"], spec["runs"]
-    check(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*", version), "Expected a numbered beta")
-    check(re.fullmatch(r"[0-9a-f]{40}", source), "Expected a full commit SHA")
-    check(set(runs) == {"tests", *PLATFORMS.keys()} and all(
-        type(n) is int and n > 0 for n in [spec["draft_id"], *runs.values()]), "Invalid GitHub IDs")
+def get_draft(version, source):
     tag = "v" + version
-    confirm = tag if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" else "Publish beta " + tag
-    check(os.environ["CONFIRMATION"].strip() == confirm, "Confirm the exact tag to publish")
-    manifest = tomllib.loads((DESKTOP / "Cargo.toml").read_text())
-    check(manifest["package"]["version"] == version, "Different desktop version")
-    path = f"releases/{spec['draft_id']}"
+    releases = api("releases?per_page=100")
+    existing = [r for r in releases if r["tag_name"] == tag]
+    if existing:
+        check(len(existing) == 1 and existing[0]["draft"] and existing[0]["prerelease"]
+              and existing[0]["target_commitish"] == source, "A different release already exists")
+        return existing[0]["id"]
+    title = "Nuvio RD " + version.replace("-beta.", " Beta ")
+    draft = api("releases", "--method", "POST", "-f", "tag_name=" + tag, "-f", "target_commitish=" + source,
+                "-f", "name=" + title, "-f", "body=" + notes(version, source),
+                "-F", "draft=true", "-F", "prerelease=true", "-f", "make_latest=false")
+    return draft["id"]
 
-    def draft_assets():
-        draft = api(path)
-        check(draft["draft"] and draft["prerelease"] and draft["tag_name"] == tag
-              and draft["target_commitish"] == source and draft["body"], "Unexpected prerelease draft")
-        return {a["name"]: a for a in draft["assets"]}
 
-    existing = draft_assets()
-    validate_source(source, runs["tests"])
-    built = {p: collect(base, p, runs[p], source, version) for p in PLATFORMS}
-    check(checksum(debian(built["linux"])) == os.environ["VERIFIED_DEB"], "Linux package changed after verification")
-    packages = [file for files in built.values() for file in files]
+def publish(base, version, source):
+    tag = "v" + version
+    mode = os.environ["MODE"]
+    check(mode in {"draft", "publish"} and os.environ["RELEASE_TAG"] == tag, "Unexpected release plan")
+    ensure_untagged(tag)
+    validate_ci(source)
+    packages = collect(base, PLATFORMS, source, version)
+    check(checksum(debian(packages)) == os.environ["VERIFIED_DEB"], "Linux package changed after verification")
     out = base / "release"
     stage = DESKTOP / "tools/package-native/stage_release.py"
     subprocess.run([sys.executable, "-B", stage, "--output", out, *packages], check=True)
@@ -188,31 +266,54 @@ def publish(base, spec):
             check(asset["state"] == "uploaded" and asset["size"] == f.stat().st_size
                   and asset["digest"] == "sha256:" + checksum(f), "Incorrect uploaded bytes for " + name)
 
+    path = f"releases/{get_draft(version, source)}"
+
+    def draft_assets():
+        draft = api(path)
+        check(draft["draft"] and draft["prerelease"] and draft["tag_name"] == tag
+              and draft["target_commitish"] == source and draft["body"], "Unexpected prerelease draft")
+        return {a["name"]: a for a in draft["assets"]}
+
+    existing = draft_assets()
     verify(existing)
     for name in sorted(files.keys() - existing.keys()):
         subprocess.run(["gh", "release", "upload", tag, files[name], "--repo", REPO], check=True)
     ready = draft_assets()
     verify(ready)
     check(ready.keys() == files.keys(), "Incomplete upload")
-    # Never retarget an existing tag. A new one is created by GitHub at publication.
-    tags = api(f"git/matching-refs/tags/{tag}")
-    for ref in tags:
-        if ref["ref"] == "refs/tags/" + tag:
-            check(ref["object"]["sha"] == source, "Existing tag points elsewhere")
+    ensure_untagged(tag)
+    if mode == "draft":
+        report("Review draft", api(path)["html_url"])
+        return
     release = api(path, "--method", "PATCH", "-F", "draft=false", "-F", "prerelease=true",
                   "-f", "make_latest=false", "-f", "target_commitish=" + source)
     check(not release["draft"] and release["prerelease"], "Expected a published prerelease")
     check(api("git/ref/tags/" + tag)["object"]["sha"] == source, "Unexpected published tag")
-    print(release["html_url"])
+    report("Published beta", release["html_url"])
+
+
+def report(title, url):
+    print(url)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+        print(f"## [{title}]({url})", file=out)
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["bump"]:
+        bump()
+        sys.exit(0)
+    check(os.environ["GITHUB_REPOSITORY"] == REPO and os.environ["GITHUB_REF"] == "refs/heads/main",
+          "Run on the release repository's main branch")
+    source = os.environ["GITHUB_SHA"]
+    check(re.fullmatch(r"[0-9a-f]{40}", source) and git("rev-parse", "HEAD") == source, "Unexpected checkout")
+    value = version()
     with tempfile.TemporaryDirectory() as work:
-        config = json.loads(Path(".github/beta.json").read_text())
-        if sys.argv[1:] == ["--linux-only"]:
-            run_id = config["runs"]["linux"]
-            check(type(run_id) is int and run_id > 0, "Invalid Linux run ID")
-            files = collect(Path(work), "linux", run_id, config["source"], config["version"])
+        if sys.argv[1:] == ["plan"]:
+            plan(value, source)
+        elif sys.argv[1:] == ["verify-linux"]:
+            files = collect(Path(work), ["linux"], source, value)
             shutil.copyfile(debian(files), Path(os.environ["RUNNER_TEMP"]) / "installer.deb")
+        elif sys.argv[1:] == ["release"]:
+            publish(Path(work), value, source)
         else:
-            publish(Path(work), config)
+            raise SystemExit("Expected plan, verify-linux or release")

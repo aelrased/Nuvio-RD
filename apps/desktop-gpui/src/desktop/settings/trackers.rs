@@ -19,7 +19,7 @@ use nuvio_trackers::{
         SimklAnimeIdPreference as AnimeId, SimklRewatchMode as Rewatch, TrackingProviderId as Service,
         TrackingSettingsPatch as Patch, WatchProgressSource as ProgressSource,
     },
-    trakt::{TraktAuthUiState, TraktConnectionMode},
+    trakt::{TRAKT_DEVICE_ACTIVATE_URL, TraktAuthUiState, TraktConnectionMode},
 };
 
 const DAYS: [i32; 7] = [14, 30, 60, 90, 180, 365, 0];
@@ -520,7 +520,7 @@ fn trakt_card(a: &Accounts, ui: &Ui, cx: &Context<Player>) -> Div {
         }
         TraktConnectionMode::AwaitingApproval => {
             let page = state.pending_device_verification_url.clone();
-            let page = page.unwrap_or_else(|| "https://trakt.tv/activate".into());
+            let page = page.unwrap_or_else(|| TRAKT_DEVICE_ACTIVATE_URL.into());
             parts.push(strong(say(cx, "settings_trakt_device_finish_sign_in")).into_any_element());
             parts.push(about(say(cx, "settings_trakt_device_instructions")).into_any_element());
             if let Some(user) = &state.pending_device_user_code {

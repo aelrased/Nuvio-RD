@@ -85,14 +85,20 @@ pub(super) struct Walk {
 }
 
 impl Rows {
-    /// Keep the content being read in place when a row above it disappears.
-    pub(super) fn remove(&self, page: &ScrollHandle, key: RowKey, gap: f32) {
+    /// A resolved placeholder keeps its gap unless the whole row disappears.
+    pub(super) fn resolve(&self, page: &ScrollHandle, key: RowKey, replacement: Option<f32>, gap: f32) {
         let mut known = self.0.borrow_mut();
         let (Some(top), Some(height)) = (known.positions.remove(&key), known.heights.remove(&key)) else {
             return;
         };
+        let extent = match replacement {
+            Some(new_height) => height - new_height,
+            None => height + gap,
+        };
+        if extent == 0. {
+            return;
+        }
         let mut offset = page.offset();
-        let extent = height + gap;
         if top + height <= -f32::from(offset.y) {
             offset.y = (offset.y + px(extent)).min(px(0.));
             page.set_offset(offset);
@@ -318,12 +324,12 @@ mod tests {
         }
         assert_eq!(drawn, [0, 1, 2]);
         page.set_offset(gpui::point(px(0.), px(-800.)));
-        rows.remove(&page, (0, 12), 12.);
+        rows.resolve(&page, (0, 12), None, 12.);
         assert_eq!(page.offset().y, px(-800.));
-        rows.remove(&page, (0, 0), 12.);
-        rows.remove(&page, (0, 1), 12.);
+        rows.resolve(&page, (0, 0), None, 12.);
+        rows.resolve(&page, (0, 1), None, 12.);
         assert_eq!(page.offset().y, px(-56.));
-        rows.remove(&page, (0, 2), 12.);
+        rows.resolve(&page, (0, 2), None, 12.);
         assert_eq!(page.offset().y, px(-56.));
     }
 

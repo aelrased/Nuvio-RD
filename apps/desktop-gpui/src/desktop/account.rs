@@ -67,6 +67,10 @@ impl Player {
         }
     }
     pub(super) fn profile_gate(&mut self, s: ProfileState, cx: &mut Context<Self>) {
+        self.restored_profiles(s, false, cx)
+    }
+
+    pub(super) fn restored_profiles(&mut self, s: ProfileState, fresh: bool, cx: &mut Context<Self>) {
         let auto = self.app().auto_profile;
         let host = self.app().host.clone();
         self.app().download_queue = Default::default();
@@ -81,14 +85,10 @@ impl Player {
         } else {
             self.app().artwork.clear(cx);
         }
-        let target = if !auto {
-            None
-        } else if s.remember_last_profile_enabled && s.has_ever_selected_profile {
-            s.profiles
-                .iter()
-                .find(|p| p.profile_index == s.active_profile_index)
-        } else if s.profiles.len() == 1 && !s.profiles[0].pin_enabled {
-            s.profiles.first()
+        let target = if let Some(picker) = self.app().startup_picker.take() {
+            picker.resolve(&s, fresh)
+        } else if auto {
+            startup_picker::automatic(&s)
         } else {
             None
         };

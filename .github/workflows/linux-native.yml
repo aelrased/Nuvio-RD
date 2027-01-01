@@ -1,5 +1,13 @@
 name: Build Linux
 on:
+  workflow_call:
+    secrets:
+      TMDB_API_KEY: {required: false}
+    inputs:
+      output: {type: string, required: true}
+      profile: {type: string, required: true}
+      account: {type: boolean, required: true}
+      verify: {type: boolean, required: true}
   workflow_dispatch:
     inputs:
       output:
@@ -13,7 +21,7 @@ on:
         type: boolean
         default: true
       account:
-        description: "Sign-in with the operator's published public client settings (requires main, turn off for a local profile only)"
+        description: "Nuvio sign-in and configured public integrations (requires main, turn off for a local profile only)"
         type: boolean
         default: true
         required: true
@@ -27,13 +35,13 @@ permissions:
   contents: read
 jobs:
   build:
-    if: github.repository == 'haaihond/NuvioDesktop-rs'
+    if: github.repository == 'aelrased/Nuvio-RD'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
       tree: ${{ steps.tree.outcome }}
     env:
-      NUVIO_GPUI_RELEASE_PAGE: https://github.com/haaihond/NuvioDesktop-rs/releases
+      NUVIO_GPUI_RELEASE_PAGE: https://github.com/aelrased/Nuvio-RD/releases
       TARGET: x86_64-unknown-linux-gnu
       CARGO_INCREMENTAL: '0'
       PROFILE_NAME: ${{ inputs.profile }}
@@ -60,6 +68,14 @@ jobs:
           python3 -B tools/test_architecture.py
           python3 -B tools/check-architecture.py
       - name: Build the native executable
+        env:
+          TRAKT_CLIENT_ID: ${{ inputs.account && vars.TRAKT_CLIENT_ID || '' }}
+          TRAKT_REDIRECT_URI: ${{ inputs.account && vars.TRAKT_REDIRECT_URI || '' }}
+          SIMKL_CLIENT_ID: ${{ inputs.account && vars.SIMKL_CLIENT_ID || '' }}
+          MDBLIST_CLIENT_ID: ${{ inputs.account && vars.MDBLIST_CLIENT_ID || '' }}
+          PREMIUMIZE_CLIENT_ID: ${{ inputs.account && vars.PREMIUMIZE_CLIENT_ID || '' }}
+          IMDB_RATINGS_API_BASE_URL: ${{ inputs.account && vars.IMDB_RATINGS_API_BASE_URL || '' }}
+          TMDB_API_KEY: ${{ inputs.account && secrets.TMDB_API_KEY || '' }}
         run: bash ../../.github/scripts/build-unix.sh
       - name: Fetch the engines and tools, each by its pin
         if: inputs.output != 'executable'
@@ -106,7 +122,7 @@ jobs:
             player="$(/sbin/ldconfig -p | sed -n 's/^[[:space:]]*libmpv\.so\.2 (libc6,x86-64) => //p' | head -n 1)"
             make appimage --libmpv "$player" --appimagetool "$runtime/tools/appimagetool" \
               --appimage-runtime "$runtime/tools/appimage-runtime" \
-              --update-information 'gh-releases-zsync|haaihond|NuvioDesktop-rs|latest-pre|Nuvio RD-*-x86_64.AppImage.zsync'
+              --update-information 'gh-releases-zsync|aelrased|Nuvio-RD|latest-pre|Nuvio RD-*-x86_64.AppImage.zsync'
             (cd "$RUNNER_TEMP/made-appimage" && sha256sum --check SHA256SUMS)
             mv "$RUNNER_TEMP"/made-appimage/*.AppImage* "$out/"
           fi
@@ -183,7 +199,7 @@ jobs:
         run: bash ../../.github/scripts/linux-smoke.sh wayland "$SMOKE_BIN" "$ACCOUNT_MODE"
   flatpak:
     needs: build
-    # Also after a failed check of the build, which publish-beta.py looks at by itself.
+    # Keep a usable Flatpak for diagnosis even when a later smoke test fails.
     if: "!cancelled() && needs.build.outputs.tree == 'success'"
     runs-on: ubuntu-24.04
     timeout-minutes: 60

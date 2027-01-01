@@ -4,7 +4,32 @@ Use the [native packaging guide](gpui/native-packaging/README.md) for the comman
 required runtime files and platform checks. The packager takes an already built
 executable and writes to a new output directory.
 
-The platform workflows are manual. Automatic [pull request checks](testing.md#automatic-github-checks) build disposable local-profile binaries without uploading them. The public workflows never pass repository secrets into a build. Sign-in builds use the provider’s published client settings.
+Use [Build Desktop Release](publishing.md) for all platforms or run one platform workflow manually. Automatic [pull request checks](testing.md#automatic-github-checks) build disposable local-profile binaries without uploading them. Sign-in builds on `main` use the provider’s published Nuvio client settings.
+
+## Optional integrations
+
+For a manual build with `account` enabled, set the following under **Settings → Secrets and variables → Actions**.
+Use **Variables** for the public IDs and URLs. Use **Secrets** for the optional TMDB key to mask it in logs.
+Every value compiled into the app can be recovered from it. Supply only values approved for public
+distribution. Keep personal TMDB keys in the app’s settings and never supply server credentials or user tokens.
+
+| Name | Where | Purpose |
+| --- | --- | --- |
+| `TRAKT_CLIENT_ID` | Variables | Trakt device sign-in, tracking and comments |
+| `TRAKT_REDIRECT_URI` | Variables | Exact URI registered for token refresh. Defaults to `nuvio://auth/trakt` for development |
+| `SIMKL_CLIENT_ID` | Variables | Simkl sign-in |
+| `MDBLIST_CLIENT_ID` | Variables | MDBList sign-in |
+| `PREMIUMIZE_CLIENT_ID` | Variables | Premiumize device sign-in |
+| `IMDB_RATINGS_API_BASE_URL` | Variables | HTTPS base URL for a compatible episode ratings service |
+| `TMDB_API_KEY` | Secrets | Redistributable TMDB key for metadata enrichment |
+
+Trakt uses [device authorization](https://developer.trakt.tv/docs/authentication-oauth) without a client
+secret. For public releases, use the Production app’s client ID and its registered HTTPS redirect URI.
+A Development app limits sign-in to its owner and invited testers.
+
+The build log shows which settings are configured without printing their values.
+Missing IDs leave those integrations disabled. Rebuild to pick up changes.
+Pull request tests and manual builds with `account` disabled receive none of these values.
 
 ## Windows
 

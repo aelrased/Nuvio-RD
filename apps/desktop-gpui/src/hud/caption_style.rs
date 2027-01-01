@@ -10,7 +10,6 @@ use nuvio_core::subtitle_style::{
     BOTTOM_OFFSET_MAX, COLOR_SWATCHES, FONT_SIZE_MAX_SP, FONT_SIZE_MIN_SP, SubtitleStyleState, color_alpha,
     with_alpha_percent,
 };
-use std::time::Duration;
 
 /// The profile's two styles, as the player has them.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -194,27 +193,24 @@ impl Player {
         let Some(look) = self.captions.as_mut() else {
             return;
         };
-        change(if ass { &mut look.ass } else { &mut look.plain });
-        let look = look.clone();
+        let style = if ass { &mut look.ass } else { &mut look.plain };
+        let before = style.clone();
+        change(style);
+        let writes = if ass {
+            vec![(
+                nuvio_core::subtitle_style::ASS_STYLE_KEY,
+                Some(style.encode_ass()),
+            )]
+        } else {
+            crate::services::settings::caption_changes(&before, style)
+        };
         if let Some(commands) = &self.commands {
             commands.set_caption_look(look.clone());
         }
         self.interact(cx);
-        let Some(data) = self
-            .desktop
-            .as_ref()
-            .and_then(|desktop| desktop.playback_profile())
-        else {
-            return;
-        };
-        // Repeated clicks are one write. Replacing the task drops the one that did not start.
-        let wait = cx.background_executor().timer(Duration::from_millis(250));
-        self.captions_save[usize::from(ass)] = Some(cx.background_spawn(async move {
-            wait.await;
-            if data.save_caption_look(ass, &look).is_err() {
-                eprintln!("Could not save the subtitle style.");
-            }
-        }));
+        if !writes.is_empty() {
+            self.save_profile_settings(writes, cx);
+        }
     }
 
     /// `O` halves the text's opacity and gives it back; `I` lowers it.

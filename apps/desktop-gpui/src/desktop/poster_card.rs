@@ -287,6 +287,7 @@ pub(super) fn listed(
     };
 
     let (grown, growing) = a.hovers.share(&key, cx);
+    let scale = 1. + GROWTH * grown;
     let (more_w, more_h) = (
         look.width * GROWTH * grown / 2.,
         look.height * GROWTH * grown / 2.,
@@ -322,7 +323,7 @@ pub(super) fn listed(
         ),
     };
     tile = tile
-        .children(over.draw(look.width, look.height))
+        .children(over.draw(look.width * scale, look.height * scale))
         .children(depth(
             a,
             radius,
@@ -356,6 +357,42 @@ pub(super) fn listed(
         .map(str::trim)
         .filter(|raw| !raw.is_empty() && !look.landscape)
         .map(|raw| crate::locale_format::release_date(cx, raw));
+    let gap = if look.tile { 8. } else { 6. };
+    let caption = |s: f32| {
+        let text = |size, line| div().lines_of(lines::height(size, line) / size, size * s, line * s);
+        let col = div().w_full().flex().flex_col().gap(px(gap * s));
+        if look.tile {
+            col.child(
+                text(17.28, 21.6)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(m.name.clone()),
+            )
+            .child(match &date {
+                Some(date) => text(15.12, 21.6)
+                    .text_color(rgb(MUTED))
+                    .truncate()
+                    .child(date.clone()),
+                None => div().h(px(8. * s)),
+            })
+        } else {
+            col.child(
+                text(15.12, 21.6)
+                    .text_color(rgb(TEXT))
+                    .truncate()
+                    .child(m.name.clone()),
+            )
+            .children(date.as_ref().map(|date| {
+                text(11.88, 17.28)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(MUTED))
+                    .truncate()
+                    .child(date.clone())
+            }))
+        }
+    };
     let (kind, title) = (m.kind.clone(), m.id.clone());
     let card = div()
         .id(id.clone())
@@ -365,7 +402,7 @@ pub(super) fn listed(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(if look.tile { 8. } else { 6. }))
+        .gap(px(gap))
         .on_click(cx.listener(move |v, _, _, cx| {
             // The release of a press that opened the menu is no click.
             if v.app().zoom.is_none() {
@@ -373,35 +410,20 @@ pub(super) fn listed(
             }
         }))
         .child(div().relative().w_full().h(px(look.height)).child(tile))
-        .when(labels && look.tile, |card| {
-            let words = |size| div().lines(size, 21.6);
-            let name = words(17.28)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(TEXT))
-                .line_clamp(2)
-                .text_ellipsis()
-                .child(m.name.clone());
-            card.child(name).child(match date.clone() {
-                Some(date) => words(15.12).text_color(rgb(MUTED)).truncate().child(date),
-                None => div().h(px(8.)),
-            })
-        })
-        .when(labels && !look.tile, |card| {
+        .when(labels, |card| {
+            if grown == 0. {
+                return card.child(caption(1.));
+            }
             card.child(
-                div()
-                    .lines(15.12, 21.6)
-                    .text_color(rgb(TEXT))
-                    .truncate()
-                    .child(m.name.clone()),
+                div().relative().w_full().child(caption(1.).invisible()).child(
+                    div()
+                        .absolute()
+                        .left(px(-more_w))
+                        .right(px(-more_w))
+                        .top(px(more_h + gap * GROWTH * grown))
+                        .child(caption(scale)),
+                ),
             )
-            .children(date.map(|date| {
-                div()
-                    .lines(11.88, 17.28)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(MUTED))
-                    .truncate()
-                    .child(date)
-            }))
         });
     // One copy for all that can be done with the card.
     let title = Rc::new(m.clone());
