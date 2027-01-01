@@ -2,6 +2,7 @@
 
 pub mod audiosync;
 pub mod autosync;
+pub mod bluray;
 pub mod chapters;
 pub mod content_end;
 pub mod languages;
@@ -11,6 +12,7 @@ pub mod mpv_ffi;
 pub mod mpv_session;
 pub mod next_episode;
 pub mod picture;
+pub mod refresh;
 pub mod visuals;
 pub mod skip_intro;
 pub mod skip_sources;

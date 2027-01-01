@@ -21,11 +21,13 @@ pub(crate) struct Ink {
     pub(crate) wide: bool,
     /// `@media (max-width: 760px)`.
     pub(crate) narrow: bool,
+    /// Logical HUD/caption scale: 1.0 above the desktop baseline, smaller at 720p and below.
+    pub(crate) scale: f32,
 }
 impl Global for Ink {}
 
 impl Ink {
-    pub(super) fn new(palette: &ThemePalette, width: f32) -> Self {
+    pub(super) fn new(palette: &ThemePalette, width: f32, height: f32) -> Self {
         Self {
             accent: palette.secondary.to_rgb_u32(),
             strong: palette.secondary_variant.to_rgb_u32(),
@@ -43,6 +45,7 @@ impl Ink {
             },
             wide: width >= 1_200.,
             narrow: width <= 760.,
+            scale: crate::presentation::player_scale(width, height),
         }
     }
 
@@ -50,12 +53,18 @@ impl Ink {
     pub(crate) fn of(cx: &App) -> &Self {
         static PLAIN: std::sync::OnceLock<Ink> = std::sync::OnceLock::new();
         cx.try_global()
-            .unwrap_or_else(|| PLAIN.get_or_init(|| Self::new(plain(), 1_000.)))
+            .unwrap_or_else(|| PLAIN.get_or_init(|| Self::new(plain(), 1_000., 820.)))
     }
 
-    /// One of two sizes: in a usual window, and with room.
+    /// One of two sizes: in a usual window, and with room; shrunk with the player scale.
     pub(crate) fn size(&self, usual: f32, wide: f32) -> f32 {
-        if self.wide { wide } else { usual }
+        let base = if self.wide { wide } else { usual };
+        base * self.scale
+    }
+
+    /// A raw player size adjusted for the current viewport.
+    pub(crate) fn px(&self, value: f32) -> f32 {
+        value * self.scale
     }
 }
 

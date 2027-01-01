@@ -360,7 +360,18 @@ pub(crate) async fn push_watched(app: &AppHandle, api: &Arc<ApiState>, items: &[
         return;
     }
     let bound = bound(app, api);
+    let profile = api.profile();
     bound.sync.ensure_loaded();
+    // A batch mark asks the account first so already watched episodes can be skipped.
+    if pushable.len() > 1 {
+        bound
+            .sync
+            .refresh(TrackingRefreshIntent::Automatic, SimklRefreshOrigin::WatchedItems)
+            .await;
+        if api.profile() != profile {
+            return;
+        }
+    }
     let snapshot = bound.sync.state().snapshot;
     let preference = preference(api);
     let history: Vec<TrackingHistoryItem> = pushable

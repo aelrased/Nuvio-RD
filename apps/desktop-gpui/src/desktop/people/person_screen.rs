@@ -14,11 +14,29 @@ use std::{
     sync::{Arc, Weak},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Filter {
+    All,
+    Movies,
+    Series,
+}
+
+impl Filter {
+    fn index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Movies => 1,
+            Self::Series => 2,
+        }
+    }
+}
+
 pub(super) struct State {
     db: Weak<nuvio_storage::Database>,
     profile: i32,
     pub(super) initial_photo: Option<String>,
-    pub(super) projection: RefCell<CreditProjection>,
+    projections: RefCell<[CreditProjection; 3]>,
+    filter: Cell<Filter>,
     expanded: Cell<bool>,
     bio_overflow: Cell<Option<(u32, bool)>>,
     sidebar: ScrollHandle,
@@ -33,7 +51,12 @@ impl State {
             db: Arc::downgrade(&data.db),
             profile: data.profile,
             initial_photo,
-            projection: Default::default(),
+            projections: RefCell::new([
+                CreditProjection::default(),
+                CreditProjection::default(),
+                CreditProjection::default(),
+            ]),
+            filter: Cell::new(Filter::All),
             expanded: Default::default(),
             bio_overflow: Default::default(),
             sidebar: ScrollHandle::new(),
@@ -59,16 +82,42 @@ impl State {
     pub(super) fn owns(&self, data: &Data) -> bool {
         self.profile == data.profile && self.db.ptr_eq(&Arc::downgrade(&data.db))
     }
+    pub(super) fn filter(&self) -> Filter {
+        self.filter.get()
+    }
+    pub(super) fn set_filter(&self, filter: Filter) {
+        self.filter.set(filter);
+    }
+    pub(super) fn current_projection(&self) -> CreditProjection {
+        self.projections.borrow()[self.filter.get().index()].clone()
+    }
+    pub(super) fn set_projections(&self, projections: [CreditProjection; 3]) {
+        *self.projections.borrow_mut() = projections;
+    }
 }
-pub(super) fn project(p: &PersonDetail) -> CreditProjection {
-    CreditProjection::project(
-        p.movie_credits.iter().chain(&p.tv_credits).map(|p| Credit {
-            id: &p.id,
-            date: p.raw_release_date.as_deref(),
-            popularity: p.popularity,
-        }),
-        &nuvio_core::release_date::today_iso_date(),
-    )
+fn credit_row(p: &MetaPreview) -> Credit<'_> {
+    Credit {
+        id: &p.id,
+        date: p.raw_release_date.as_deref(),
+        popularity: p.popularity,
+    }
+}
+/// All credits, the movies alone and the TV credits alone, all indexed against the original
+/// movie-then-TV list so opening a filtered card uses its actual entry.
+pub(super) fn projects(p: &PersonDetail) -> [CreditProjection; 3] {
+    let today = nuvio_core::release_date::today_iso_date();
+    [
+        CreditProjection::project(
+            p.movie_credits.iter().chain(&p.tv_credits).map(credit_row),
+            &today,
+        ),
+        CreditProjection::project_offset(p.movie_credits.iter().map(credit_row), &today, 0),
+        CreditProjection::project_offset(
+            p.tv_credits.iter().map(credit_row),
+            &today,
+            p.movie_credits.len(),
+        ),
+    ]
 }
 pub(super) fn credit(p: &PersonDetail, index: usize) -> Option<&MetaPreview> {
     if index < p.movie_credits.len() {
@@ -431,7 +480,7 @@ fn identity(
                 .child(crate::locale::tr(cx, "person_known_for", "Known for: %1$s").replace("%1$s", known)),
         );
     }
-    let projection = state.projection.borrow();
+    let projection = state.current_projection();
     if wide && projection.unique != 0 {
         let mut value = format!(
             "{} {}",
@@ -513,10 +562,49 @@ fn rails(
     wide: bool,
     cx: &Context<Player>,
 ) -> Div {
-    let projection = state.projection.borrow();
+    let projection = state.current_projection();
     let (w, h, radius, landscape, hide) = dimensions(a, true);
     let stride = w + 10.;
     let mut result = column().gap(px(if wide { 34. } else { 24. })).w_full();
+    if !p.movie_credits.is_empty() && !p.tv_credits.is_empty() {
+        let accent = gpui::Hsla::from(rgb(
+            super::super::shell::colors(a).secondary.to_rgb_u32(),
+        ));
+        let on_accent = rgb(super::super::shell::colors(a).on_secondary.to_rgb_u32());
+        let mut tabs = line().gap(px(8.));
+        for (filter, key, fallback) in [
+            (Filter::All, "library_type_all", "All"),
+            (Filter::Movies, "media_movies", "Movies"),
+            (Filter::Series, "media_series", "Series"),
+        ] {
+            let selected = state.filter() == filter;
+            let label = crate::locale::tr(cx, key, fallback).to_owned();
+            let st = state.clone();
+            let title = label.clone();
+            let tab = action(
+                ("person-filter", filter.index()),
+                &title,
+                cx,
+                move |v, cx| v.set_person_filter(&st, filter, cx),
+            )
+            .px(px(14.))
+            .py(px(6.))
+            .rounded_full()
+            .text_size(px(14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(selected, |e| e.bg(accent).text_color(on_accent))
+            .when(!selected, |e| {
+                e.bg(rgba(0xffffff14)).text_color(rgba(0xffffffcc))
+            })
+            .child(label);
+            tabs = tabs.child(tab);
+        }
+        result = result.child(
+            div()
+                .px(px(if wide { 0. } else { 20. }))
+                .child(tabs),
+        );
+    }
     for (bucket, key, title, rows) in [
         (0, "person_popular", "Popular", &projection.popular),
         (1, "person_latest", "Latest", &projection.latest),

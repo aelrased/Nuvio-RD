@@ -110,6 +110,11 @@ pub fn record_to_entry(
         pause_description: keep(|entry| &entry.pause_description),
         last_source_url: keep(|entry| &entry.last_source_url),
         is_completed: is_progress_complete(record.position, record.duration, false, None),
+        // The server row has no completion bar; keep the local one only while the duration it
+        // was measured against is the same.
+        completion_fraction: cached
+            .filter(|entry| entry.duration_ms == record.duration)
+            .and_then(|entry| entry.completion_fraction),
         progress_key: Some(record.resolved_progress_key()),
         ..WatchProgressEntry::new(
             &record.content_type,
@@ -639,6 +644,20 @@ mod tests {
         let ids: Vec<String> = state.entries().into_iter().map(|row| row.video_id).collect();
         assert_eq!(ids, ["show:1:2"]);
         assert!(state.dirty.contains("show:1:2"));
+    }
+
+    #[test]
+    fn a_remote_row_keeps_the_local_completion_bar_only_for_the_same_duration() {
+        let cached = WatchProgressEntry {
+            completion_fraction: Some(0.95),
+            ..entry(Some("show:1:2"), 100, 10)
+        };
+        let mut remote = record("show", "show:1:2", "show:1:2", 200, 20);
+        let same = record_to_entry(&remote, Some(&cached));
+        assert_eq!(same.completion_fraction, Some(0.95));
+        remote.duration = 2_000;
+        let changed = record_to_entry(&remote, Some(&cached));
+        assert_eq!(changed.completion_fraction, None);
     }
 
     fn record(

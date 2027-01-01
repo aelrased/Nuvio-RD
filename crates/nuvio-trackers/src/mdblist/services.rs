@@ -18,7 +18,8 @@ use super::writes::{
 };
 use crate::completion::{MIN_PROGRESS_QUERY_KEY, completion_threshold_percent, playback_had_session};
 use crate::tracking_media::{
-    TrackingHistoryItem, TrackingMutationResult, TrackingScrobbleAction, TrackingScrobbleEvent,
+    TrackingHistoryItem, TrackingMutationResult, TrackingRefreshIntent, TrackingScrobbleAction,
+    TrackingScrobbleEvent,
 };
 use crate::trakt_sync::history::should_sync_to_trakt_history;
 use crate::watched::WatchedItem;
@@ -215,6 +216,45 @@ pub async fn clear_playback<E: MdbListHttpEngine>(
 pub fn history_items(items: &[WatchedItem]) -> Vec<WatchedItem> {
     let own = |item: &&WatchedItem| should_sync_to_trakt_history(item);
     items.iter().filter(own).cloned().collect()
+}
+
+/// `MdbListHistoryService.addMissing`: a whole-show mark sends only the episodes that are not
+/// already watched (or have a paused playback that the mark needs to clear). A single mark keeps
+/// the plain `add` path.
+pub async fn add_missing_history<E: MdbListHttpEngine>(
+    sync: &MdbListSyncRepository<E>,
+    scope: MdbListAuthScope,
+    items: Vec<TrackingHistoryItem>,
+    now: &(dyn Fn() -> i64 + Send + Sync),
+) -> Result<TrackingMutationResult, MdbListWriteError> {
+    if items.len() < 2 {
+        return change_history(sync, scope, items, false, now).await;
+    }
+    let _ = sync.refresh(TrackingRefreshIntent::Automatic).await;
+    let Some(snapshot) = sync.ensure_loaded().await.ok().flatten() else {
+        return change_history(sync, scope, items, false, now).await;
+    };
+    let missing: Vec<TrackingHistoryItem> = items
+        .into_iter()
+        .filter(|item| {
+            let Some(target) = mutation_target(&snapshot, &item.media) else {
+                return true;
+            };
+            let watched = snapshot
+                .watched
+                .iter()
+                .any(|record| target.matches_watched(record));
+            let paused = snapshot
+                .playback
+                .iter()
+                .any(|session| target.covers(session));
+            !(watched && !paused)
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(TrackingMutationResult::default());
+    }
+    change_history(sync, scope, missing, false, now).await
 }
 
 /// `MdbListHistoryService.change` (`add` / `remove`): batches of 100 on the known coordinates. A whole
@@ -730,6 +770,78 @@ mod tests {
         history(&harness, vec![item(show_media(None, None))], false).await;
 
         assert!(harness.repository.current_snapshot().unwrap().playback.is_empty());
+    }
+
+    #[tokio::test]
+    async fn marking_a_whole_show_sends_only_the_missing_episodes() {
+        let harness = SyncHarness::new();
+        harness.seed(&MdbListSyncSnapshot {
+            watched: vec![episode(1, 1, TEST_TIME)],
+            playback: Vec::new(),
+            ..harness.snapshot()
+        });
+        harness.repository.ensure_loaded().await.unwrap();
+        harness.http.reply(200, r#"{"updated":{"episodes":1}}"#);
+        let items = vec![
+            item(show_media(Some(1), Some(1))),
+            item(show_media(Some(1), Some(2))),
+        ];
+        add_missing_history(
+            &harness.repository,
+            harness.http.store.scope(),
+            items,
+            &|| 1_788_652_800_000,
+        )
+        .await
+        .unwrap();
+        let requests = sent(&harness);
+        assert_eq!(requests.len(), 1);
+        let episodes: Vec<i64> = requests[0].3["shows"][0]["seasons"][0]["episodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|episode| episode["number"].as_i64())
+            .collect();
+        assert_eq!(episodes, [2]);
+    }
+
+    #[tokio::test]
+    async fn marking_a_whole_show_keeps_a_watched_episode_with_a_paused_playback() {
+        let harness = SyncHarness::new();
+        let paused = MdbListPlayback {
+            kind: MdbListItemType::Episode,
+            season: Some(1),
+            episode: Some(1),
+            ..playback(40.0, TEST_TIME)
+        };
+        harness.seed(&MdbListSyncSnapshot {
+            watched: vec![episode(1, 1, TEST_TIME)],
+            playback: vec![paused],
+            ..harness.snapshot()
+        });
+        harness.repository.ensure_loaded().await.unwrap();
+        harness.http.reply(200, r#"{"updated":{"episodes":1}}"#);
+        let items = vec![
+            item(show_media(Some(1), Some(1))),
+            item(show_media(Some(1), Some(2))),
+        ];
+        add_missing_history(
+            &harness.repository,
+            harness.http.store.scope(),
+            items,
+            &|| 1_788_652_800_000,
+        )
+        .await
+        .unwrap();
+        let episodes: Vec<i64> = sent(&harness)[0].3["shows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|show| show["seasons"].as_array().unwrap())
+            .flat_map(|season| season["episodes"].as_array().unwrap())
+            .filter_map(|episode| episode["number"].as_i64())
+            .collect();
+        assert_eq!(episodes, [1, 2]);
     }
 
     #[tokio::test]

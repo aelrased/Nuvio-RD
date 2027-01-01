@@ -22,12 +22,23 @@ pub(super) struct CreditProjection {
 
 impl CreditProjection {
     pub(super) fn project<'a>(rows: impl IntoIterator<Item = Credit<'a>>, today: &str) -> Self {
+        Self::project_offset(rows, today, 0)
+    }
+
+    /// `offset` keeps the indices pointing into the full movie-then-TV list when only one
+    /// filmography side is shown.
+    pub(super) fn project_offset<'a>(
+        rows: impl IntoIterator<Item = Credit<'a>>,
+        today: &str,
+        offset: usize,
+    ) -> Self {
         // Keep the *first* matching ID just as the reference does. Distinct by
         // display label (or synthetic global index) would change the click target.
         let mut seen = HashSet::new();
         let all: Vec<_> = rows
             .into_iter()
             .enumerate()
+            .map(|(index, row)| (index + offset, row))
             .filter(|(_, row)| seen.insert(row.id))
             .collect();
         let mut popular: Vec<_> = all.iter().collect();
@@ -84,6 +95,18 @@ mod tests {
         assert_eq!(p.popular, [3, 0, 1, 4, 5]);
         assert_eq!(p.latest, [0, 1]);
         assert_eq!(p.upcoming, [5, 3]);
+    }
+
+    #[test]
+    fn filtered_side_keeps_the_full_list_indices() {
+        let p = CreditProjection::project_offset(
+            [row("tv:1", Some("2020-01-01"), Some(1.)), row("tv:2", None, Some(2.))],
+            "2026-01-01",
+            3,
+        );
+        assert_eq!(p.popular, [4, 3]);
+        assert_eq!(p.latest, [3]);
+        assert_eq!(p.unique, 2);
     }
 
     #[test]

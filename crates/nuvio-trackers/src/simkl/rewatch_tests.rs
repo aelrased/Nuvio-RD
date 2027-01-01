@@ -77,6 +77,64 @@ fn only_automatic_mode_on_an_eligible_plan_records_a_finished_stop() {
 }
 
 #[test]
+fn history_writes_drop_watched_items_without_a_rewatch_and_fold_mixed_groups() {
+    use crate::tracking_media::{TrackingHistoryItem, TrackingMediaReference};
+    let show = |episode: i32, is_rewatch: bool, rewatch_id: Option<i64>| {
+        TrackingHistoryItem {
+            media: TrackingMediaReference {
+                kind: TrackingMediaKind::Show,
+                title: Some("Show".into()),
+                year: None,
+                ids: TrackingExternalIds {
+                    imdb: Some("tt1".into()),
+                    ..TrackingExternalIds::default()
+                },
+                episode: Some(TrackingEpisode {
+                    season: Some(1),
+                    number: episode,
+                    ..TrackingEpisode::default()
+                }),
+                catalog: None,
+                poster_url: None,
+            },
+            watched_at_epoch_ms: Some(NOW),
+            is_rewatch,
+            rewatch_id,
+        }
+    };
+    let mark = |item: TrackingHistoryItem, was_watched: bool| SimklHistoryMark { item, was_watched };
+    // A single mark is left as it is.
+    let single = mark(show(1, false, None), true);
+    assert_eq!(simkl_history_writes(vec![single.clone()]), [single.item]);
+    // Batch: already watched episodes without a rewatch are not sent.
+    let writes = simkl_history_writes(vec![
+        mark(show(1, false, None), true),
+        mark(show(2, false, None), false),
+    ]);
+    assert_eq!(
+        writes
+            .iter()
+            .map(|item| item.media.episode.as_ref().unwrap().number)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    // A mixed group with a first watch travels as first watches.
+    let mixed = simkl_history_writes(vec![
+        mark(show(1, true, Some(77)), true),
+        mark(show(2, false, None), false),
+    ]);
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(mixed[0].media.episode.as_ref().unwrap().number, 2);
+    assert!(!mixed[0].is_rewatch && mixed[0].rewatch_id.is_none());
+    // A group that is entirely rewatches keeps its sessions.
+    let repeats = simkl_history_writes(vec![
+        mark(show(1, true, Some(77)), true),
+        mark(show(2, true, Some(77)), false),
+    ]);
+    assert!(repeats.iter().all(|item| item.is_rewatch && item.rewatch_id == Some(77)));
+}
+
+#[test]
 fn a_mark_is_a_repeat_only_while_the_mode_and_the_plan_allow_it() {
     use SimklRewatchMode::{Automatic, Off, SemiAutomatic};
     let on_mark = should_record_rewatch_on_mark;

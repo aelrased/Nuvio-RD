@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use nuvio_core::{
-    HardwareDecoder,
+    AudioPassthrough, DisplayRefreshMatch, HardwareDecoder,
     stream_auto_play::{self as auto_play, keys},
     subtitle_style as style,
 };
@@ -51,8 +51,12 @@ pub(super) const KEYS: &[&str] = &[
     service::VIDEO_ENHANCEMENT,
     service::MOTION_SMOOTHING,
     service::VIDEO_PICTURE,
+    service::DISPLAY_REFRESH_MATCH,
+    service::SWITCH_DISPLAY_REFRESH,
     service::AUDIO,
     service::AUDIO_SECONDARY,
+    service::AUDIO_PASSTHROUGH,
+    service::AUDIO_EXCLUSIVE,
     REMEMBER_DELAY,
     DOWNMIX,
     DOWNMIX_CHANNELS,
@@ -450,6 +454,52 @@ impl Sheet<'_, '_> {
             decoder_rows.push(hardware.enabled(self.here));
         }
         let mut sections = vec![self.section("settings_playback_section_decoder", decoder_rows)];
+        const REFRESH: [(DisplayRefreshMatch, &str); 3] = [
+            (
+                DisplayRefreshMatch::Off,
+                "settings_playback_display_refresh_off",
+            ),
+            (
+                DisplayRefreshMatch::Fullscreen,
+                "settings_playback_display_refresh_fullscreen",
+            ),
+            (
+                DisplayRefreshMatch::Always,
+                "settings_playback_display_refresh_always",
+            ),
+        ];
+        let refresh = self
+            .values
+            .raw(service::DISPLAY_REFRESH_MATCH)
+            .as_deref()
+            .and_then(DisplayRefreshMatch::from_storage_name)
+            .unwrap_or_default();
+        let refresh_row = self
+            .choose(
+                service::DISPLAY_REFRESH_MATCH,
+                "settings_playback_display_refresh_match",
+                refresh,
+                &REFRESH,
+                described,
+                |mode| mode.storage_name().to_string(),
+            )
+            .enabled(self.here);
+        let switch_row = self
+            .switch(
+                service::SWITCH_DISPLAY_REFRESH,
+                "settings_playback_switch_display_refresh",
+                "settings_playback_switch_display_refresh_description",
+                false,
+            )
+            .enabled(
+                self.here
+                    && refresh != DisplayRefreshMatch::Off
+                    && crate::display_mode::DisplayRefreshSwitcher::supported(),
+            );
+        sections.push(self.section(
+            "settings_playback_section_display",
+            vec![refresh_row, switch_row],
+        ));
         if cfg!(windows) {
             let rows = vec![
                 self.switch(
@@ -647,7 +697,7 @@ impl Sheet<'_, '_> {
         ))
     }
 
-    fn audio(&self) -> [Div; 2] {
+    fn audio(&self) -> Vec<Div> {
         const ORIGINAL: Special = (
             Some(audio_option::ORIGINAL),
             "settings_playback_option_original",
@@ -727,9 +777,53 @@ impl Sheet<'_, '_> {
             downmix.push(volume.enabled(available));
         }
         let languages = languages.map(|row| row.enabled(self.here)).into();
-        [
+        const PASSTHROUGH: [(AudioPassthrough, &str); 3] = [
+            (
+                AudioPassthrough::Off,
+                "settings_playback_audio_passthrough_off",
+            ),
+            (
+                AudioPassthrough::Auto,
+                "settings_playback_audio_passthrough_auto",
+            ),
+            (
+                AudioPassthrough::Spdif,
+                "settings_playback_audio_passthrough_spdif",
+            ),
+        ];
+        let passthrough = self
+            .values
+            .raw(service::AUDIO_PASSTHROUGH)
+            .as_deref()
+            .and_then(AudioPassthrough::from_storage_name)
+            .unwrap_or_default();
+        let passthrough_row = self
+            .choose(
+                service::AUDIO_PASSTHROUGH,
+                "settings_playback_audio_passthrough",
+                passthrough,
+                &PASSTHROUGH,
+                described,
+                |mode| mode.storage_name().to_string(),
+            )
+            .enabled(self.here);
+        let exclusive = passthrough != AudioPassthrough::Off
+            && self.values.flag(service::AUDIO_EXCLUSIVE, false);
+        let exclusive_row = Row::switch(
+            service::AUDIO_EXCLUSIVE,
+            say(self.cx, "settings_playback_audio_exclusive"),
+            say(self.cx, "settings_playback_audio_exclusive_description"),
+            exclusive,
+            |on, v, cx| v.save_settings(vec![(service::AUDIO_EXCLUSIVE, Some(on.to_string()))], cx),
+        )
+        .enabled(self.here && passthrough != AudioPassthrough::Off);
+        vec![
             self.section("settings_playback_page_audio", languages),
             self.section("settings_playback_downmix_section", downmix),
+            self.section(
+                "settings_playback_section_audio_output",
+                vec![passthrough_row, exclusive_row],
+            ),
         ]
     }
 

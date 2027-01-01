@@ -19,7 +19,7 @@ fn step_button(
         .role(Role::Button)
         .aria_label(glyph.to_owned())
         .flex_none()
-        .size(px(30.))
+        .size(px(ink.px(30.)))
         .flex()
         .items_center()
         .justify_center()
@@ -70,9 +70,9 @@ fn stepper_row(
                 .child(decrease)
                 .child(
                     div()
-                        .min_w(px(28.))
+                        .min_w(px(ink.px(28.)))
                         .text_center()
-                        .text_size(px(15.))
+                        .text_size(px(ink.px(15.)))
                         .text_color(rgba(0xffffffeb))
                         .child(value.to_string()),
                 )
@@ -288,10 +288,157 @@ impl Player {
         if panel == Panel::Chapters {
             return overlay.child(self.chapters(width, cx));
         }
+        if panel == Panel::DiscTitles {
+            return overlay.child(self.disc_titles(width, cx));
+        }
         if panel == Panel::Party {
             return overlay.child(self.party_panel(width, cx));
         }
         self.rails(overlay, panel, width, height, cx)
+    }
+
+    /// The titles of a local Blu-ray disc, longest first, with the feature marked.
+    fn disc_titles(&self, width: f32, cx: &Context<Self>) -> Div {
+        let ink = Ink::of(cx);
+        let Some(disc) = self.disc_playback.as_ref() else {
+            return div();
+        };
+        let sheet = if width < DESKTOP {
+            width
+        } else if ink.wide {
+            (width * 0.36).clamp(560., 680.)
+        } else {
+            (width - 24.).min(520.)
+        };
+        let text = |key, fallback: &'static str| crate::locale::tr(cx, key, fallback);
+        let close = text("compose_player_panel_close", "Close");
+        let feature = text("player_disc_feature", "Feature");
+        let extra = text("player_disc_extra", "Extra");
+        let rows = disc.titles.iter().enumerate().map(|(index, title)| {
+            let playing = title.name == disc.current;
+            let name = format!("Blu-ray · {}", title.name);
+            let kind = if title.is_feature { feature } else { extra };
+            let details = format!("{} · {}", time(title.duration_ms as i64), kind);
+            let focus = ink.focus;
+            let click_name = title.name.clone();
+            let lead = div()
+                .w(px(28.))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(ink.muted))
+                .map(|lead| {
+                    if playing {
+                        lead.child(icon("icon-play", 20.).text_color(rgb(ink.accent)))
+                    } else {
+                        lead.child((index + 1).to_string())
+                    }
+                });
+            div()
+                .id(("disc-title-choices", index))
+                .role(Role::Button)
+                .aria_label(name.clone())
+                .aria_selected(playing)
+                .tab_stop(true)
+                .cursor_pointer()
+                .w_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .px(px(14.))
+                .py(px(12.))
+                .rounded(px(12.))
+                .border_2()
+                .border_color(if playing { rgb(ink.focus) } else { rgba(0) })
+                .focus_visible(move |row| row.border_color(rgb(focus)))
+                .bg(rgb(ink.card))
+                .text_color(rgb(ink.text))
+                .child(
+                    row()
+                        .gap(px(12.))
+                        .child(lead)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(16.))
+                                        .line_height(px(20.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .when(playing, |name| name.text_color(rgb(ink.accent)))
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .text_color(rgb(ink.secondary))
+                                        .child(details),
+                                ),
+                        ),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    view.select_disc_title(&click_name, cx);
+                    view.interact(cx);
+                }))
+        });
+        let title = text("player_disc_titles", "Disc titles");
+        div()
+            .absolute()
+            .right_0()
+            .top_0()
+            .h_full()
+            .w(px(sheet))
+            .occlude()
+            .flex()
+            .flex_col()
+            .p(px(ink.size(24., 32.)))
+            .when(width >= DESKTOP, |sheet| sheet.rounded_l(px(16.)))
+            .bg(rgb(ink.elevated))
+            .child(
+                row()
+                    .flex_none()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(ink.size(24., 28.)))
+                            .line_height(px(ink.size(32., 36.)))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(caption_style::panel_button(
+                        "disc-titles-close",
+                        close,
+                        close,
+                        false,
+                        cx,
+                        |v, _| v.panel = None,
+                    )),
+            )
+            .child(
+                div()
+                    .id("disc-title-list")
+                    .mt(px(ink.size(16., 20.)))
+                    .px(px(ink.size(8., 10.)))
+                    .pt(px(14.))
+                    .pb(px(8.))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .children(rows),
+            )
     }
 
     /// `chaptersModal`, a panel at the right.

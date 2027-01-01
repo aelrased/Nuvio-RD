@@ -398,14 +398,14 @@ async fn an_unrecorded_rewatch_is_not_waited_for() {
     }
 }
 
-/// A season mark with a new episode in it: one show entry, so first watches only.
+/// A season mark with a new episode in it sends only the missing episode, as a first watch.
 #[tokio::test]
 async fn a_mixed_mark_travels_as_first_watches() {
     let harness = harness(SimklRewatchMode::Automatic, "pro", Some(session(&[1])));
     harness.mark(vec![marked(1), marked(2), marked(3)]).await;
     assert_eq!(
         harness.sent(),
-        vec![(HISTORY.to_owned(), show_write(&[1, 2, 3], true, json!({})))]
+        vec![(HISTORY.to_owned(), show_write(&[3], true, json!({})))]
     );
 }
 

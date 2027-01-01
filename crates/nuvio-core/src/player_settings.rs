@@ -9,7 +9,7 @@
 //! `chapter_title_enabled`, `external_player_enabled`, `external_player_forward_subtitles`,
 //! `external_player_send_skip_segments`, `external_player_id`).
 
-use crate::player::{DecoderPriority, ResizeMode};
+use crate::player::{AudioPassthrough, DecoderPriority, DisplayRefreshMatch, ResizeMode};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,6 +45,14 @@ pub struct PlayerSettings {
     pub nvidia_rtx_super_resolution_enabled: bool,
     /// `nvidiaRtxHdrEnabled` (default false), stored as a boolean.
     pub nvidia_rtx_hdr_enabled: bool,
+    /// Compressed audio passthrough to a receiver (`audio_passthrough`, default off).
+    pub audio_passthrough: AudioPassthrough,
+    /// Exclusive audio device access (`audio_exclusive`, default false; only with passthrough).
+    pub audio_exclusive: bool,
+    /// Display refresh-rate matching (`display_refresh_match`, default off).
+    pub display_refresh_match: DisplayRefreshMatch,
+    /// Ask the OS to switch display refresh rate (`switch_display_refresh`, default off).
+    pub switch_display_refresh: bool,
 }
 
 impl Default for PlayerSettings {
@@ -67,6 +75,10 @@ impl Default for PlayerSettings {
             decoder_priority: DecoderPriority::Auto,
             nvidia_rtx_super_resolution_enabled: false,
             nvidia_rtx_hdr_enabled: false,
+            audio_passthrough: AudioPassthrough::Off,
+            audio_exclusive: false,
+            display_refresh_match: DisplayRefreshMatch::Off,
+            switch_display_refresh: false,
         }
     }
 }
@@ -92,6 +104,40 @@ mod tests {
         assert_eq!(settings.decoder_priority, DecoderPriority::Auto);
         assert!(!settings.nvidia_rtx_super_resolution_enabled);
         assert!(!settings.nvidia_rtx_hdr_enabled);
+        assert_eq!(settings.audio_passthrough, AudioPassthrough::Off);
+        assert!(!settings.audio_exclusive);
+        assert_eq!(settings.display_refresh_match, DisplayRefreshMatch::Off);
+        assert!(!settings.switch_display_refresh);
+        for mode in [
+            DisplayRefreshMatch::Off,
+            DisplayRefreshMatch::Fullscreen,
+            DisplayRefreshMatch::Always,
+        ] {
+            assert_eq!(
+                DisplayRefreshMatch::from_storage_name(mode.storage_name()),
+                Some(mode)
+            );
+        }
+        assert!(DisplayRefreshMatch::Fullscreen.active(true));
+        assert!(!DisplayRefreshMatch::Fullscreen.active(false));
+        assert!(DisplayRefreshMatch::Always.active(false));
+        assert!(!DisplayRefreshMatch::Off.active(true));
+        for mode in [AudioPassthrough::Off, AudioPassthrough::Auto, AudioPassthrough::Spdif] {
+            assert_eq!(
+                AudioPassthrough::from_storage_name(mode.storage_name()),
+                Some(mode)
+            );
+        }
+        assert_eq!(AudioPassthrough::from_storage_name("hdmi"), None);
+        assert_eq!(AudioPassthrough::Off.spdif_codecs(), None);
+        assert_eq!(
+            AudioPassthrough::Auto.spdif_codecs(),
+            Some("ac3,eac3,dts,dts-hd,truehd")
+        );
+        assert_eq!(AudioPassthrough::Spdif.spdif_codecs(), Some("ac3,eac3,dts"));
+        let parsed: PlayerSettings = serde_json::from_str(r#"{"audioPassthrough":"spdif","audioExclusive":true}"#).unwrap();
+        assert_eq!(parsed.audio_passthrough, AudioPassthrough::Spdif);
+        assert!(parsed.audio_exclusive);
     }
 
     #[test]

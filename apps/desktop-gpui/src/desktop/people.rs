@@ -122,7 +122,7 @@ impl Player {
                 };
                 let status = result.unwrap_or_else(Status::Unavailable);
                 let projection = match &status {
-                    Status::Person(p) => Some(person_screen::project(p)),
+                    Status::Person(p) => Some(person_screen::projects(p)),
                     _ => None,
                 };
                 Ok((status, projection))
@@ -135,7 +135,7 @@ impl Player {
                     return;
                 }
                 if let Some((state, projection)) = person.as_ref().zip(projection) {
-                    *state.projection.borrow_mut() = projection;
+                    state.set_projections(projection);
                 }
                 v.app().page = Page::People(Arc::new(BrowsePage {
                     query,
@@ -174,6 +174,17 @@ impl Player {
     fn toggle_person_bio(&mut self, state: &Rc<person_screen::State>, cx: &mut Context<Self>) {
         if self.current_person(state).is_some() {
             state.toggle();
+            cx.notify();
+        }
+    }
+    fn set_person_filter(
+        &mut self,
+        state: &Rc<person_screen::State>,
+        filter: person_screen::Filter,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_person(state).is_some() && state.filter() != filter {
+            state.set_filter(filter);
             cx.notify();
         }
     }

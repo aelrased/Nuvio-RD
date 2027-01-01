@@ -6,6 +6,7 @@
 mod assets;
 mod close_to_tray;
 mod desktop;
+mod display_mode;
 mod floating;
 mod hold_speed;
 mod hud;
@@ -325,6 +326,7 @@ enum Panel {
     Info,
     Chapters,
     Party,
+    DiscTitles,
 }
 
 // Mount before the controls. Window capture also covers occluding menus and prevents
@@ -356,6 +358,37 @@ fn navigation_buttons(
     )
     .absolute()
     .inset_0()
+}
+
+struct DiscTitleView {
+    name: String,
+    segments: Vec<std::path::PathBuf>,
+    durations_ms: Vec<u64>,
+    duration_ms: u64,
+    is_feature: bool,
+}
+
+struct DiscPlayback {
+    feature: String,
+    current: String,
+    titles: Vec<DiscTitleView>,
+    feature_position_ms: i64,
+}
+
+fn disc_title_source(segments: &[std::path::PathBuf], durations_ms: &[u64]) -> (String, bool) {
+    if segments.len() == 1 {
+        return (segments[0].to_string_lossy().into_owned(), false);
+    }
+    let paths: Vec<String> = segments
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let pairs: Vec<(&str, u64)> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (path.as_str(), durations_ms.get(index).copied().unwrap_or(0)))
+        .collect();
+    (nuvio_player::bluray::edl_url(&pairs), true)
 }
 
 struct Player {
@@ -419,6 +452,8 @@ struct Player {
     picture_compare: bool,
     /// The animated launch intro played once when the app window first appears.
     launch_intro: Option<desktop::launch_intro::LaunchIntro>,
+    /// Titles of the local Blu-ray disc being played, for the title picker.
+    disc_playback: Option<DiscPlayback>,
 }
 
 impl Player {
@@ -565,6 +600,7 @@ impl Player {
             picture: Default::default(),
             picture_compare: false,
             launch_intro: None,
+            disc_playback: None,
         }
     }
 
@@ -602,6 +638,32 @@ impl Player {
             cx.drop_image(old, None);
         }
         self.output = next;
+        // An extra of a Blu-ray disc is not the title: if it fails or ends, give way to the
+        // feature where it was left, with a notice, instead of treating the extra as an error.
+        let extra_failed = self.output.error.is_some();
+        let extra_ended = self.output.playback.ended;
+        if (extra_failed || extra_ended)
+            && self
+                .disc_playback
+                .as_ref()
+                .is_some_and(|disc| disc.current != disc.feature)
+        {
+            let feature = self.disc_playback.as_ref().unwrap().feature.clone();
+            self.select_disc_title(&feature, cx);
+            let key = if extra_failed {
+                "player_disc_title_failed"
+            } else {
+                "player_disc_title_ended"
+            };
+            let fallback = if extra_failed {
+                "Disc title failed; returning to the feature."
+            } else {
+                "Disc title ended; returning to the feature."
+            };
+            self.control_notice = Some((crate::locale::tr(cx, key, fallback), Instant::now()));
+            cx.notify();
+            return;
+        }
         let playback = &self.output.playback;
         keep_awake::set(
             self.commands.is_some() && self.output.error.is_none() && !playback.paused && !playback.ended,
@@ -625,6 +687,7 @@ impl Player {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
+        self.disc_playback = None;
         self.end_playback(cx);
         self.close_pip(cx);
     }
@@ -690,6 +753,11 @@ impl Player {
     }
 
     fn open(&mut self, input: &str, cx: &mut Context<Self>) {
+        if let Some(disc) = nuvio_player::bluray::inspect_local(input) {
+            self.open_local_disc(disc, 0, cx);
+            return;
+        }
+        self.disc_playback = None;
         match player::source(input) {
             Ok((source_url, title)) => self.open_using_current_profile(
                 nuvio_core::PlayerInitConfig {
@@ -705,6 +773,84 @@ impl Player {
                 self.output.error = Some(error);
                 cx.notify()
             }
+        }
+    }
+
+    /// Opens a local Blu-ray folder: remembers all titles and plays the feature from `start_ms`.
+    fn open_local_disc(&mut self, disc: nuvio_player::bluray::LocalDisc, start_ms: i64, cx: &mut Context<Self>) {
+        let feature = disc.feature.clone();
+        let titles: Vec<DiscTitleView> = disc
+            .titles
+            .into_iter()
+            .map(|title| DiscTitleView {
+                duration_ms: title.duration_ms(),
+                is_feature: title.name == feature,
+                name: title.name,
+                segments: title.segments,
+                durations_ms: title.durations_ms,
+            })
+            .collect();
+        if titles.is_empty() {
+            self.stop(cx);
+            self.output.error = Some("This Blu-ray folder has no playable clips.");
+            cx.notify();
+            return;
+        }
+        self.disc_playback = Some(DiscPlayback {
+            feature: feature.clone(),
+            current: feature.clone(),
+            titles,
+            feature_position_ms: start_ms.max(0),
+        });
+        self.play_disc_title(&feature, cx);
+    }
+
+    fn play_disc_title(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(disc) = self.disc_playback.as_ref() else {
+            return;
+        };
+        let Some(title) = disc.titles.iter().find(|title| title.name == name) else {
+            return;
+        };
+        let start_ms = if name == disc.feature {
+            disc.feature_position_ms
+        } else {
+            0
+        };
+        let (source_url, allow_generated_edl) =
+            disc_title_source(&title.segments, &title.durations_ms);
+        let mut cfg = nuvio_core::PlayerInitConfig {
+            source_url,
+            initial_position_ms: start_ms,
+            allow_generated_edl,
+            decoder_priority: nuvio_core::DecoderPriority::Auto,
+            ..Default::default()
+        };
+        if let Some(desktop) = self.desktop.as_ref() {
+            desktop.configure_playback(&mut cfg);
+        }
+        self.open_config(cfg, format!("Blu-ray · {name}"), cx);
+    }
+
+    /// Switches to another title of the local disc, saving/resuming the feature position.
+    pub(crate) fn select_disc_title(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(disc) = self.disc_playback.as_mut() else {
+            return;
+        };
+        if disc.current == name {
+            self.panel = None;
+            cx.notify();
+            return;
+        }
+        if disc.current == disc.feature {
+            disc.feature_position_ms = self.output.playback.position_ms.max(0);
+        }
+        disc.current = name.to_owned();
+        let feature = disc.feature.clone();
+        let returning_to_feature = name == feature;
+        self.play_disc_title(name, cx);
+        if returning_to_feature {
+            self.control_notice = None;
         }
     }
 

@@ -26,6 +26,9 @@ pub trait PluginStore {
     fn get(&self, key: &str) -> Option<String>;
     fn set(&self, key: &str, value: &str) -> bool;
     fn has(&self, key: &str) -> bool;
+    fn remove(&self, _key: &str) -> bool {
+        true
+    }
 }
 
 impl PluginStore for crate::api::ApiState {
@@ -40,6 +43,10 @@ impl PluginStore for crate::api::ApiState {
     fn has(&self, key: &str) -> bool {
         self.store_get(key).ok().flatten().is_some()
     }
+
+    fn remove(&self, key: &str) -> bool {
+        self.store_remove(key).is_ok()
+    }
 }
 
 impl<T: PluginStore + ?Sized> PluginStore for Arc<T> {
@@ -53,6 +60,10 @@ impl<T: PluginStore + ?Sized> PluginStore for Arc<T> {
 
     fn has(&self, key: &str) -> bool {
         (**self).has(key)
+    }
+
+    fn remove(&self, key: &str) -> bool {
+        (**self).remove(key)
     }
 }
 
@@ -111,6 +122,43 @@ pub fn save_scraper_code(
 
 pub fn load_scraper_code(store: &impl PluginStore, profile_id: i32, scraper_id: &str) -> Option<String> {
     store.get(&plugin_code_key(profile_id, scraper_id))
+}
+
+/// Removes a provider's cached code (`deleteScraperArtifact`).
+pub fn delete_scraper_code(store: &impl PluginStore, profile_id: i32, scraper_id: &str) {
+    store.remove(&plugin_code_key(profile_id, scraper_id));
+}
+
+/// Drops scrapers whose repository is no longer installed (`pruneOrphanedScrapersLocked`).
+/// Returns the removed provider ids so their cached code can be deleted.
+pub fn prune_orphaned_scrapers(state: &mut PluginsUiState) -> Vec<String> {
+    let repositories: std::collections::HashSet<&str> = state
+        .repositories
+        .iter()
+        .map(|repository| repository.manifest_url.as_str())
+        .collect();
+    let mut removed = Vec::new();
+    state.scrapers.retain(|scraper| {
+        let keep = repositories.contains(scraper.repository_url.as_str());
+        if !keep {
+            removed.push(scraper.id.clone());
+        }
+        keep
+    });
+    removed
+}
+
+/// A copy without orphaned scrapers (for read-only callers such as provider execution).
+pub fn without_orphaned_scrapers(state: &PluginsUiState) -> PluginsUiState {
+    let mut next = state.clone();
+    prune_orphaned_scrapers(&mut next);
+    next
+}
+
+fn delete_scrapers_code(store: &impl PluginStore, profile_id: i32, scraper_ids: &[String]) {
+    for scraper_id in scraper_ids {
+        delete_scraper_code(store, profile_id, scraper_id);
+    }
 }
 
 pub fn save_plugin_state(store: &impl PluginStore, profile_id: i32, state: &PluginsUiState) {
@@ -196,23 +244,51 @@ async fn fetch_repository_data(
         .strip_suffix("/manifest.json")
         .unwrap_or(manifest_url.split('?').next().unwrap_or(manifest_url));
     let tags = current_plugin_platform_tags();
+    let manifest_ids: std::collections::HashSet<String> = manifest
+        .scrapers
+        .iter()
+        .map(|info| format!("{}:{}", manifest_url.to_lowercase(), info.id))
+        .collect();
+    // `repoStateScrapers`: retained providers still in the manifest; when the manifest replaces
+    // every provider, the previous rows still say whether the whole repository was turned off.
+    let previous_repo: Vec<&PluginScraper> = previous_scrapers
+        .values()
+        .filter(|scraper| scraper.repository_url == manifest_url)
+        .collect();
+    let retained: Vec<&PluginScraper> = previous_repo
+        .iter()
+        .copied()
+        .filter(|scraper| manifest_ids.contains(&scraper.id))
+        .collect();
+    let repo_state = if retained.is_empty() { previous_repo } else { retained };
+    // `repoDisabled`: a repository whose manifest-enabled providers are all off keeps newly
+    // added or replaced providers off too.
+    let repo_disabled = repo_state.iter().any(|scraper| scraper.manifest_enabled)
+        && repo_state.iter().all(|scraper| !scraper.enabled);
     let mut scrapers = Vec::new();
     for info in &manifest.scrapers {
         if !info.is_supported_on_platform(&tags) {
             continue;
         }
+        let scraper_id = format!("{}:{}", manifest_url.to_lowercase(), info.id);
         let code_url = if info.filename.starts_with("http://") || info.filename.starts_with("https://") {
             info.filename.clone()
         } else {
             format!("{base_url}/{}", info.filename.trim_start_matches('/'))
         };
+        // A provider whose new code cannot be downloaded keeps the row it had (its old code
+        // stays usable). A new provider whose code fails is not added.
         let Ok(code) = http_get_text(client, &code_url).await else {
+            if let Some(previous) = previous_scrapers.get(&scraper_id)
+                && previous.repository_url == manifest_url
+            {
+                scrapers.push(previous.clone());
+            }
             continue;
         };
-        let scraper_id = format!("{}:{}", manifest_url.to_lowercase(), info.id);
         let _ = save_scraper_code(store, profile_id, &scraper_id, &code, true);
         let previous = previous_scrapers.get(&scraper_id);
-        let enabled = if !info.enabled {
+        let enabled = if !info.enabled || repo_disabled {
             false
         } else if let Some(previous) = previous {
             previous.enabled
@@ -336,9 +412,11 @@ async fn ensure_loaded(api: &ActiveApi, profile_id: i32, shell: &PluginsShell) -
     inner.session = store.session_id();
     inner.initialized = true;
     inner.refreshing.clear();
-    let (state, requires_migration) = load_plugin_state(&*store, profile_id);
+    let (mut state, requires_migration) = load_plugin_state(&*store, profile_id);
+    let removed = prune_orphaned_scrapers(&mut state);
     inner.state = state;
-    if requires_migration {
+    if requires_migration || !removed.is_empty() {
+        delete_scrapers_code(&*store, profile_id, &removed);
         save_plugin_state(&*store, profile_id, &inner.state);
     }
     inner.state.clone()
@@ -721,6 +799,14 @@ pub(crate) async fn pull_plugins_from_server(
     let shell = app.state::<PluginsShell>();
     let current = ensure_loaded(&active, profile_id, &shell).await;
     let next = apply_pulled_plugin_rows(&current, &rows, now_ms());
+    let kept: std::collections::HashSet<&str> = next.scrapers.iter().map(|scraper| scraper.id.as_str()).collect();
+    let removed: Vec<String> = current
+        .scrapers
+        .iter()
+        .filter(|scraper| !kept.contains(scraper.id.as_str()))
+        .map(|scraper| scraper.id.clone())
+        .collect();
+    delete_scrapers_code(&**api, profile_id, &removed);
     let refreshing: Vec<String> = next
         .repositories
         .iter()
@@ -850,17 +936,26 @@ pub async fn plugins_remove_repository(
 ) -> Result<PluginsUiState, String> {
     let profile_id = resolve_profile(&auth, &api).await;
     let _ = ensure_loaded(&api, profile_id, &shell).await;
+    let store = api.shared();
     let state = {
         let mut inner = shell.inner.lock().await;
         inner
             .state
             .repositories
             .retain(|repository| repository.manifest_url != manifest_url);
+        let removed: Vec<String> = inner
+            .state
+            .scrapers
+            .iter()
+            .filter(|scraper| scraper.repository_url == manifest_url)
+            .map(|scraper| scraper.id.clone())
+            .collect();
         inner
             .state
             .scrapers
             .retain(|scraper| scraper.repository_url != manifest_url);
-        save_plugin_state(&api.shared(), profile_id, &inner.state);
+        delete_scrapers_code(&*store, profile_id, &removed);
+        save_plugin_state(&*store, profile_id, &inner.state);
         inner.state.clone()
     };
     emit_state(&app, &state);
@@ -906,13 +1001,20 @@ pub async fn plugins_refresh_all(
 ) -> Result<PluginsUiState, String> {
     let profile_id = resolve_profile(&auth, &api).await;
     let state = ensure_loaded(&api, profile_id, &shell).await;
-    for repository in &state.repositories {
+    let now = now_ms();
+    let due: Vec<String> = state
+        .repositories
+        .iter()
+        .filter(|repository| should_refresh_repository(repository, &state.scrapers, now))
+        .map(|repository| repository.manifest_url.clone())
+        .collect();
+    for manifest_url in due {
         spawn_refresh(
             app.clone(),
             api.shared(),
             profile_id,
             shell.handle(),
-            repository.manifest_url.clone(),
+            manifest_url,
             false,
             None,
         );
@@ -1232,11 +1334,25 @@ async fn refresh_repository(
                             }
                         })
                         .collect();
+                    let removed: Vec<String> = inner
+                        .state
+                        .scrapers
+                        .iter()
+                        .filter(|scraper| scraper.repository_url == manifest_url)
+                        .map(|scraper| scraper.id.clone())
+                        .collect();
+                    let kept_ids: std::collections::HashSet<String> =
+                        scrapers.iter().map(|scraper| scraper.id.clone()).collect();
                     inner
                         .state
                         .scrapers
                         .retain(|scraper| scraper.repository_url != manifest_url);
                     inner.state.scrapers.extend(scrapers);
+                    let removed: Vec<String> = removed
+                        .into_iter()
+                        .filter(|id| !kept_ids.contains(id))
+                        .collect();
+                    delete_scrapers_code(&*store, profile_id, &removed);
                     succeeded = true;
                 }
             }
@@ -1536,6 +1652,158 @@ mod tests {
             .unwrap();
         assert!(next[0].enabled);
         assert!(!next[1].enabled);
+    }
+
+    #[test]
+    fn orphaned_scrapers_are_pruned_and_hidden() {
+        let kept_repo = "https://plugins.example/keep/manifest.json";
+        let scraper = |id: &str, repo: &str| PluginScraper {
+            id: id.into(),
+            repository_url: repo.into(),
+            name: id.into(),
+            description: String::new(),
+            version: "1".into(),
+            filename: "s.js".into(),
+            supported_types: vec!["movie".into()],
+            enabled: true,
+            manifest_enabled: true,
+            has_settings: false,
+            logo: None,
+            content_language: Vec::new(),
+            formats: None,
+            code: "c".into(),
+        };
+        let mut state = PluginsUiState {
+            repositories: vec![PluginRepositoryItem {
+                manifest_url: kept_repo.into(),
+                name: "Keep".into(),
+                description: None,
+                version: None,
+                scraper_count: 1,
+                last_updated: 0,
+                is_refreshing: false,
+                error_message: None,
+            }],
+            scrapers: vec![
+                scraper("keep:1", kept_repo),
+                scraper("orphan:1", "https://plugins.example/gone/manifest.json"),
+            ],
+            ..PluginsUiState::default()
+        };
+        assert_eq!(
+            without_orphaned_scrapers(&state)
+                .scrapers
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            ["keep:1"]
+        );
+        assert_eq!(prune_orphaned_scrapers(&mut state), ["orphan:1"]);
+        assert_eq!(state.scrapers.len(), 1);
+        assert_eq!(state.scrapers[0].id, "keep:1");
+    }
+
+    #[tokio::test]
+    async fn refresh_keeps_a_provider_whose_code_fails_and_a_disabled_repo_stays_off() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let base = format!("http://{address}");
+        let manifest_url = format!("{base}/repo/manifest.json");
+        let manifest = serde_json::json!({
+            "name": "Repo",
+            "version": "2",
+            "scrapers": [
+                {"id": "kept", "name": "Kept", "version": "2", "filename": "kept.js"},
+                {"id": "added", "name": "Added", "version": "1", "filename": "added.js"}
+            ]
+        })
+        .to_string();
+        let base_for_server = base.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let manifest = manifest.clone();
+                let base = base_for_server.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buffer = [0u8; 4096];
+                    loop {
+                        let Ok(read) = stream.read(&mut buffer).await else {
+                            return;
+                        };
+                        if read == 0 {
+                            break;
+                        }
+                        request.extend_from_slice(&buffer[..read]);
+                        if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let path = String::from_utf8_lossy(&request)
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("")
+                        .to_owned();
+                    let (status, body) = if path == "/repo/manifest.json" {
+                        ("200 OK", manifest.clone())
+                    } else if path == "/repo/added.js" {
+                        ("200 OK", "module.exports = 'added';".to_string())
+                    } else {
+                        ("404 Not Found", String::new())
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(body.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        let store = MemoryStore::default();
+        let previous = |id: &str, enabled: bool| PluginScraper {
+            id: format!("{manifest_url}:{id}"),
+            repository_url: manifest_url.clone(),
+            name: id.into(),
+            description: String::new(),
+            version: "1".into(),
+            filename: format!("{id}.js"),
+            supported_types: vec!["movie".into()],
+            enabled,
+            manifest_enabled: true,
+            has_settings: false,
+            logo: None,
+            content_language: Vec::new(),
+            formats: None,
+            code: format!("old code for {id}"),
+        };
+        let kept = previous("kept", false);
+        let removed = previous("removed", false);
+        let previous_map: HashMap<String, PluginScraper> = [kept.clone(), removed]
+            .into_iter()
+            .map(|scraper| (scraper.id.clone(), scraper))
+            .collect();
+        let client = make_client();
+        let (_, next) = fetch_repository_data(&client, &store, 1, &manifest_url, &previous_map)
+            .await
+            .unwrap();
+        assert_eq!(
+            next.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["Kept", "Added"]
+        );
+        // The failed download kept the old row and its old code; the disabled repo kept the new
+        // scraper off too.
+        assert_eq!(next[0].code, "old code for kept");
+        assert!(!next[0].enabled);
+        assert!(!next[1].enabled);
+        assert_eq!(
+            load_scraper_code(&store, 1, &next[1].id).as_deref(),
+            Some("module.exports = 'added';")
+        );
     }
 
     #[test]

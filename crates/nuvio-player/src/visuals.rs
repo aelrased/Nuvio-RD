@@ -3,6 +3,7 @@
 //! without a per-frame window watchdog); the base options it may change are restored on Off.
 use crate::mpv_session::MpvSession;
 use crate::picture::{self, MAX_ANIME_WIDTH, MOVIES, TUNED};
+use crate::refresh::{MAX_VIDEO_CHANGE, RefreshDecision};
 use nuvio_core::picture::{Enhancement, Motion, Picture};
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,7 @@ pub struct Visuals {
     loaded: Vec<String>,
     compare: bool,
     shader_dir: Option<PathBuf>,
+    refresh: RefreshDecision,
 }
 
 impl Visuals {
@@ -38,7 +40,13 @@ impl Visuals {
             loaded: Vec::new(),
             compare: false,
             shader_dir,
+            refresh: RefreshDecision::default(),
         }
+    }
+
+    /// Display refresh matching for the current source/viewport. Re-apply afterwards.
+    pub fn set_refresh(&mut self, refresh: RefreshDecision) {
+        self.refresh = refresh;
     }
 
     /// "Hold to compare": the untouched picture while held.
@@ -54,14 +62,25 @@ impl Visuals {
     /// loads and whenever the user changes the settings.
     pub fn apply(&mut self, session: &MpvSession, settings: PictureSettings) -> Result<(), String> {
         let settings = settings.sanitized();
-        for (name, value) in settings.motion.properties() {
-            session.set_string(name, value);
+        for (name, value) in motion_options(settings.motion, &self.refresh) {
+            session.set_string(name, &value);
         }
         if self.base.is_none() {
-            let base = TUNED
+            let mut base: Vec<(&'static str, String)> = TUNED
                 .iter()
                 .filter_map(|&name| session.property_string(name).map(|value| (name, value)))
                 .collect();
+            for (name, fallback) in [
+                ("video-sync-max-video-change", "1.000"),
+                ("display-fps", "auto"),
+            ] {
+                if !base.iter().any(|(known, _)| *known == name) {
+                    let value = session
+                        .property_string(name)
+                        .unwrap_or_else(|| fallback.to_string());
+                    base.push((name, value));
+                }
+            }
             self.base = Some(base);
         }
         let (width, height) = session.video_size();
@@ -110,11 +129,33 @@ impl Visuals {
                 put(name, value.to_string());
             }
         }
+        if self.refresh.pace {
+            put("video-sync-max-video-change", MAX_VIDEO_CHANGE.to_string());
+            if let Some(hz) = self.refresh.display_fps_override {
+                put("display-fps", format!("{hz:.3}"));
+            }
+        }
         for (name, value) in &values {
             session.set_string(name, value);
         }
         Ok(())
     }
+}
+
+/// Motion Smoothing owns interpolation; refresh matching only sets display-resample when motion
+/// is off, so it never turns on interpolation by itself.
+fn motion_options(motion: Motion, refresh: &RefreshDecision) -> Vec<(&'static str, String)> {
+    let mut options: Vec<(&'static str, String)> = motion
+        .properties()
+        .into_iter()
+        .map(|(name, value)| (name, value.to_string()))
+        .collect();
+    if refresh.pace && motion == Motion::Off
+        && let Some((_, sync)) = options.iter_mut().find(|(name, _)| *name == "video-sync")
+    {
+        *sync = "display-resample".to_owned();
+    }
+    options
 }
 
 fn write_or_collect(dir: &Path, list: &[(String, String)]) -> Result<Vec<String>, String> {
@@ -350,6 +391,27 @@ mod tests {
         assert!(!settings.picture.has_effects());
         assert!(settings.picture.debanding().is_none());
         assert_eq!(Motion::Off.properties()[0], ("video-sync", "audio"));
+    }
+
+    #[test]
+    fn refresh_matching_paces_without_enabling_interpolation_and_motion_wins() {
+        let pace = RefreshDecision {
+            pace: true,
+            display_fps_override: Some(59.94),
+            ..Default::default()
+        };
+        let off = motion_options(Motion::Off, &pace);
+        assert_eq!(off[0], ("video-sync", "display-resample".to_string()));
+        assert_eq!(off[1], ("interpolation", "no".to_string()));
+        let idle = motion_options(Motion::Off, &RefreshDecision::default());
+        assert_eq!(idle[0], ("video-sync", "audio".to_string()));
+
+        let steady = motion_options(Motion::Steady, &pace);
+        assert_eq!(steady[0], ("video-sync", "display-resample".to_string()));
+        assert_eq!(steady[1], ("interpolation", "yes".to_string()));
+        let fluid = motion_options(Motion::Fluid, &pace);
+        assert_eq!(fluid[2], ("tscale", "mitchell".to_string()));
+        assert_eq!(fluid[3], ("interpolation-threshold", "-1".to_string()));
     }
 
     #[test]

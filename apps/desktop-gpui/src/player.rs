@@ -379,6 +379,8 @@ pub struct Output {
 pub struct Broken {
     pub code: i32,
     pub log: Option<String>,
+    /// Readable next step when the failure was the audio output/device or passthrough.
+    pub hint: Option<String>,
 }
 
 impl Output {
@@ -459,6 +461,9 @@ pub struct Connection {
     tx: mpsc::SyncSender<Command>,
     viewport: watch::Sender<Option<Viewport>>,
     speed_hold: Arc<AtomicU64>,
+    caption_scale: Arc<AtomicU64>,
+    refresh_hz: Arc<AtomicU64>,
+    refresh_fullscreen: Arc<AtomicBool>,
     look: LookInbox,
     loads: LoadInbox,
     /// Cleared when the playback thread ends (an error, a closed player or a finished file)
@@ -486,6 +491,9 @@ pub(super) fn fixture_connection() -> (Connection, mpsc::Receiver<Command>) {
             pending: Default::default(),
             captions: Default::default(),
             speed_hold: Default::default(),
+            caption_scale: Arc::new(AtomicU64::new(1.0_f64.to_bits())),
+            refresh_hz: Arc::new(AtomicU64::new(0)),
+            refresh_fullscreen: Arc::new(AtomicBool::new(false)),
             look: Default::default(),
             loads: Default::default(),
             alive: Arc::new(AtomicBool::new(true)),
@@ -519,6 +527,25 @@ impl Connection {
         let value = speed.filter(|value| value.is_finite() && (1.0..=4.0).contains(value));
         self.speed_hold
             .store(value.map_or(0, f64::to_bits), Ordering::Release);
+    }
+
+    /// The player chrome/caption scale for the current logical viewport.
+    pub(crate) fn set_caption_scale(&self, scale: f32) {
+        let scale = if scale.is_finite() {
+            f64::from(scale).clamp(0.5, 1.0)
+        } else {
+            1.0
+        };
+        self.caption_scale.store(scale.to_bits(), Ordering::Release);
+    }
+
+    /// The active display's refresh rate and whether the window is fullscreen, from GPUI.
+    pub(crate) fn set_display_refresh(&self, hz: Option<f64>, fullscreen: bool) {
+        let bits = hz
+            .filter(|hz| hz.is_finite() && *hz > 0.0)
+            .map_or(0, f64::to_bits);
+        self.refresh_hz.store(bits, Ordering::Release);
+        self.refresh_fullscreen.store(fullscreen, Ordering::Release);
     }
 
     pub fn attach_local_caption(&self, file: tempfile::NamedTempFile, label: String, id: u64) -> Result<()> {
@@ -592,6 +619,8 @@ pub struct TrackPreferences {
     style: Option<CaptionStyles>,
     delay_store: Option<SubtitleDelay>,
     subtitles: Option<StartSubtitles>,
+    /// Logical HUD/caption scale for small viewports (1.0 above the desktop baseline).
+    ui_scale: f32,
 }
 
 /// Gives the session to the release's own subtitle rules (`nuvio-gpui-tracking`), which choose the
@@ -614,6 +643,17 @@ struct CaptionStyles {
     font: std::cell::RefCell<Option<(String, PreparedFont)>>,
 }
 type PreparedFont = Option<(String, tempfile::TempDir)>;
+
+/// Applies the logical viewport scale to a caption style without changing the saved values.
+pub(crate) fn scale_caption_for_viewport(style: &mut nuvio_core::SubtitleStyle, ui_scale: f32) {
+    let scale = if ui_scale.is_finite() {
+        f64::from(ui_scale.clamp(0.5, 1.0))
+    } else {
+        1.0
+    };
+    style.font_size = (style.font_size * scale).clamp(18.0, 120.0);
+    style.outline_size *= scale;
+}
 impl TrackPreferences {
     fn new(
         audio: String,
@@ -641,7 +681,21 @@ impl TrackPreferences {
             style: None,
             delay_store: None,
             subtitles: None,
+            ui_scale: 1.0,
         }
+    }
+
+    fn set_ui_scale(&mut self, scale: f32) -> bool {
+        let scale = if scale.is_finite() {
+            scale.clamp(0.5, 1.0)
+        } else {
+            1.0
+        };
+        if (self.ui_scale - scale).abs() <= f32::EPSILON {
+            return false;
+        }
+        self.ui_scale = scale;
+        true
     }
 
     pub(crate) fn caption_look(&self) -> Option<CaptionLook> {
@@ -701,6 +755,9 @@ impl TrackPreferences {
         let Some(style) = &self.style else { return };
         let configured = if ass { &style.look.ass } else { &style.look.plain };
         let (mut paint, mut appearance) = nuvio_core::subtitle_style::mpv_style(configured);
+        // Smaller windows keep captions in proportion with the HUD; the user's chosen style
+        // values are never rewritten, only scaled for this viewport.
+        scale_caption_for_viewport(&mut paint, self.ui_scale);
         paint.strip_sdh = style.strip_sdh;
         let id = &configured.appearance.font_id;
         let mut font = style.font.borrow_mut();
@@ -845,6 +902,12 @@ fn open_with_delivery(
     let worker_captions = captions.clone();
     let speed_hold = Arc::<AtomicU64>::default();
     let speed_mailbox = speed_hold.clone();
+    let caption_scale = Arc::new(AtomicU64::new(1.0_f64.to_bits()));
+    let worker_caption_scale = caption_scale.clone();
+    let refresh_hz = Arc::new(AtomicU64::new(0));
+    let worker_refresh_hz = refresh_hz.clone();
+    let refresh_fullscreen = Arc::new(AtomicBool::new(false));
+    let worker_refresh_fullscreen = refresh_fullscreen.clone();
     let look = LookInbox::default();
     let look_inbox = look.clone();
     let loads = LoadInbox::default();
@@ -877,6 +940,9 @@ fn open_with_delivery(
                 &output,
                 worker_captions,
                 speed_mailbox,
+                worker_caption_scale,
+                worker_refresh_hz,
+                worker_refresh_fullscreen,
                 look_inbox,
                 worker_loads,
                 delivery,
@@ -894,6 +960,9 @@ fn open_with_delivery(
             pending,
             captions,
             speed_hold,
+            caption_scale,
+            refresh_hz,
+            refresh_fullscreen,
             look,
             loads,
             alive,
@@ -976,6 +1045,26 @@ fn show_shared(
     Ok(true)
 }
 
+/// Decides the refresh-matching options for what libmpv currently has loaded.
+fn refresh_decision_for(
+    session: &MpvSession,
+    mode: nuvio_core::DisplayRefreshMatch,
+    fullscreen: bool,
+    display_hz: Option<f64>,
+) -> nuvio_player::refresh::RefreshDecision {
+    if !mode.active(fullscreen) {
+        return nuvio_player::refresh::RefreshDecision::default();
+    }
+    let finite = |value: f64| value.is_finite().then_some(value);
+    nuvio_player::refresh::decide(nuvio_player::refresh::RefreshInputs {
+        container_fps: finite(session.f64_or("container-fps", f64::NAN)),
+        estimated_fps: finite(session.f64_or("estimated-vf-fps", f64::NAN)),
+        interlaced: session.flag_or("video-frame-info/interlaced", false),
+        vfr: false,
+        display_hz,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn play(
     mut cfg: PlayerInitConfig,
@@ -988,6 +1077,9 @@ fn play(
     output: &watch::Sender<Output>,
     captions: CaptionInbox,
     speed_hold: Arc<AtomicU64>,
+    caption_scale: Arc<AtomicU64>,
+    refresh_hz: Arc<AtomicU64>,
+    refresh_fullscreen: Arc<AtomicBool>,
     look: LookInbox,
     loads: LoadInbox,
     delivery: Arc<Delivery>,
@@ -1254,6 +1346,8 @@ fn play(
             let mut visuals = nuvio_player::visuals::Visuals::new(
                 crate::services::shader_cache().map(std::path::PathBuf::from),
             );
+            let mut display_switch = crate::display_mode::DisplayRefreshSwitcher::new();
+            let switch_display_refresh = cfg.switch_display_refresh;
             let mut picture = nuvio_player::visuals::PictureSettings {
                 enhancement: cfg.video_enhancement,
                 motion: cfg.motion_smoothing,
@@ -1273,6 +1367,11 @@ fn play(
             let mut tracks = TrackMemory::default();
             let mut ass_style = false;
             let mut visible_captions = false;
+            let mut caption_scale_now = 1.0_f64;
+            let refresh_mode = cfg.display_refresh_match;
+            let mut refresh_decision = nuvio_player::refresh::RefreshDecision::default();
+            let mut refresh_key = (u64::MAX, false);
+            let mut refresh_dirty = true;
             if let Some(prefs) = track_preferences.as_ref() {
                 prefs.style(&session, false);
             }
@@ -1291,6 +1390,7 @@ fn play(
                     log.clear();
                     display_size = [0; 2];
                     last_video_info = None;
+                    refresh_dirty = true;
                     refresh = true;
                     watchdog.restart();
                     output.send_modify(|out| {
@@ -1307,6 +1407,41 @@ fn play(
                             out.error = Some("Could not play this file or stream.")
                         });
                         return Err("Could not play this file or stream.");
+                    }
+                }
+                let hz_bits = refresh_hz.load(Ordering::Acquire);
+                let fullscreen = refresh_fullscreen.load(Ordering::Acquire);
+                if refresh_dirty || (hz_bits, fullscreen) != refresh_key {
+                    refresh_dirty = false;
+                    refresh_key = (hz_bits, fullscreen);
+                    let display_hz =
+                        (hz_bits != 0).then(|| f64::from_bits(hz_bits));
+                    let next = refresh_decision_for(
+                        &session,
+                        refresh_mode,
+                        fullscreen,
+                        display_hz,
+                    );
+                    if next != refresh_decision {
+                        refresh_decision = next;
+                        visuals.set_refresh(refresh_decision);
+                        if let Err(error) = visuals.apply(&session, picture) {
+                            log::warn!("display refresh matching: {error}");
+                        }
+                        refresh = true;
+                    }
+                    let switch_wanted = switch_display_refresh
+                        && fullscreen
+                        && refresh_decision.matched
+                            == nuvio_player::refresh::RefreshMatch::SwitchCandidate;
+                    if switch_wanted {
+                        if let Some(target) = refresh_decision.target_hz
+                            && let Err(error) = display_switch.apply(target)
+                        {
+                            log::warn!("display refresh switch: {error}");
+                        }
+                    } else if display_switch.restore() {
+                        log::info!("display refresh restored to the original mode");
                     }
                 }
                 // Bound a drain so sustained input cannot starve the decoder event loop.
@@ -1382,6 +1517,15 @@ fn play(
                     style.look = changed;
                     prefs.style(&session, ass_style);
                 }
+                let wanted_scale = f64::from_bits(caption_scale.load(Ordering::Acquire));
+                if (wanted_scale - caption_scale_now).abs() > f64::EPSILON {
+                    caption_scale_now = wanted_scale;
+                    if let Some(prefs) = track_preferences.as_mut()
+                        && prefs.set_ui_scale(wanted_scale as f32)
+                    {
+                        prefs.style(&session, ass_style);
+                    }
+                }
                 // A latest-value mailbox is independent of queued clicks. Given a valid
                 // base rate, releasing the mouse cannot lose restoration to a full queue.
                 let desired = speed_hold.load(Ordering::Acquire);
@@ -1413,6 +1557,7 @@ fn play(
                 session.handle_event(&event);
                 note(&mut log, &event);
                 if matches!(event, MpvEvent::FileLoaded) {
+                    refresh_dirty = true;
                     if let Some(prefs) = track_preferences.as_ref() {
                         if subtitles.is_none() {
                             prefs.initialize(&session);
@@ -1469,7 +1614,14 @@ fn play(
                             continue;
                         }
                         let log = log.log_line().map(str::to_owned);
-                        output.send_modify(|out| out.broken = Some(Arc::new(Broken { code, log })));
+                        let hint = nuvio_player::mpv_errors::audio_output_error_hint(
+                            log.as_deref(),
+                            cfg.audio_passthrough != nuvio_core::AudioPassthrough::Off,
+                        )
+                        .map(str::to_owned);
+                        output.send_modify(|out| {
+                            out.broken = Some(Arc::new(Broken { code, log, hint }))
+                        });
                         return Err("Could not play this file or stream.");
                     }
                     MpvEvent::VideoReconfig | MpvEvent::FileLoaded => {
@@ -1540,9 +1692,13 @@ fn play(
                         );
                     }
                     // Query only the owning client thread and suppress unchanged watch updates.
-                    let measured = video_diagnostics::VideoDiagnostics::read_mpv(|property| {
+                    let mut measured = video_diagnostics::VideoDiagnostics::read_mpv(|property| {
                         session.string_or(property, "")
                     });
+                    measured.refresh_pacing = refresh_decision.pace;
+                    measured.refresh_match =
+                        refresh_decision.pace.then(|| refresh_decision.matched.name().to_owned());
+                    measured.refresh_target_c_hz = refresh_decision.target_c_hz();
                     let mut media = nuvio_core::player_media_info::mpv_media_info(|property| {
                         Some(session.string_or(property, "")).filter(|value| !value.is_empty())
                     });
@@ -1742,6 +1898,33 @@ mod tests {
         assert_eq!(title, "sample clip.mkv");
         let url = "https://example.invalid/video?token=private";
         assert_eq!(source(url).unwrap(), (url.into(), "Nuvio".into()));
+    }
+
+    #[test]
+    fn caption_scale_shrinks_captions_at_720p_without_touching_the_saved_style() {
+        let mut style = nuvio_core::SubtitleStyle {
+            font_size: 54.0,
+            outline_size: 3.0,
+            ..Default::default()
+        };
+        scale_caption_for_viewport(&mut style, 720.0 / 820.0);
+        assert!((style.font_size - 54.0 * 720.0 / 820.0).abs() < 1e-6);
+        assert!((style.outline_size - 3.0 * 720.0 / 820.0).abs() < 1e-6);
+        let mut desktop = nuvio_core::SubtitleStyle {
+            font_size: 54.0,
+            outline_size: 3.0,
+            ..Default::default()
+        };
+        scale_caption_for_viewport(&mut desktop, 1.0);
+        assert_eq!((desktop.font_size, desktop.outline_size), (54.0, 3.0));
+        let mut tiny = nuvio_core::SubtitleStyle {
+            font_size: 20.0,
+            outline_size: 2.0,
+            ..Default::default()
+        };
+        scale_caption_for_viewport(&mut tiny, 0.75);
+        assert_eq!(tiny.font_size, 18.0);
+        assert_eq!(tiny.outline_size, 1.5);
     }
 
     #[test]
@@ -2417,6 +2600,9 @@ mod mailbox_tests {
             pending: Default::default(),
             captions: Default::default(),
             speed_hold: Default::default(),
+            caption_scale: Arc::new(AtomicU64::new(1.0_f64.to_bits())),
+            refresh_hz: Arc::new(AtomicU64::new(0)),
+            refresh_fullscreen: Arc::new(AtomicBool::new(false)),
             look: Default::default(),
             loads: Default::default(),
             alive: Arc::new(AtomicBool::new(true)),

@@ -226,16 +226,17 @@ struct Room {
 }
 
 fn room(width: f32, height: f32, status: bool, ink: &Ink) -> Room {
+    let s = ink.scale;
     let (narrow, short) = (width < DESKTOP, height <= 680.);
-    let side = (width * 0.04).clamp(28., 52.);
-    let left = if narrow { 24. } else { side };
+    let side = (width * 0.04).clamp(28., 52.) * s;
+    let left = if narrow { 24. * s } else { side };
     let top = match (short, narrow) {
-        (true, _) => 24.,
-        (_, true) => 28.,
+        (true, _) => 24. * s,
+        (_, true) => 28. * s,
         _ => side,
     };
     // `--rail-bottom-clearance`: the bar at the bottom stays in sight.
-    let clearance = metrics(width).bottom + 90.;
+    let clearance = metrics(width, height).bottom + 90. * s;
     let mut bottom = if short || narrow {
         clearance
     } else {

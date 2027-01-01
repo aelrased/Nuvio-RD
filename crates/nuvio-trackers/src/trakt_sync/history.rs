@@ -76,12 +76,22 @@ fn sync_ids(content_id: &str) -> Option<TraktSyncIds> {
 impl<R: TraktSyncRemote, W: TraktHttp, H: TraktHistoryHost> TraktHistoryService<'_, R, W, H> {
     /// `addToHistory`: `POST /sync/history`.
     pub async fn add_to_history(&self, items: &[WatchedItem]) {
-        let targets = self.resolve_targets(items).await;
+        let mut targets = self.resolve_targets(items).await;
         if targets.len() < items.len() {
             self.host.refresh_async();
         }
         if targets.is_empty() {
             return;
+        }
+        // A whole-show/season mark sends only the episodes the account has not watched yet
+        // (a paused episode is kept so the mark can clear its playback).
+        if items.len() > 1 {
+            self.sync.refresh(TrackingRefreshIntent::Automatic).await;
+            let snapshot = self.sync.state().snapshot;
+            targets = Self::without_watched_episodes(&snapshot, targets);
+            if targets.is_empty() {
+                return;
+            }
         }
         let Some(response) = self
             .post(
@@ -237,6 +247,37 @@ impl<R: TraktSyncRemote, W: TraktHttp, H: TraktHistoryHost> TraktHistoryService<
             self.commit_and_refresh(&TraktMutationReceipt::PlaybackRemoved(removed))
                 .await;
         }
+    }
+
+    fn without_watched_episodes(
+        snapshot: &super::models::TraktSyncSnapshot,
+        targets: Vec<Target>,
+    ) -> Vec<Target> {
+        targets
+            .into_iter()
+            .filter(|target| {
+                let Some(number) = target.episode else {
+                    return true;
+                };
+                let mut shows = snapshot
+                    .watched_shows
+                    .iter()
+                    .filter(|show| show.media.ids.matches(&target.media.ids));
+                let Some(show) = shows.next().filter(|_| shows.next().is_none()) else {
+                    return true;
+                };
+                let paused = snapshot.playback.iter().any(|item| {
+                    item.show
+                        .as_ref()
+                        .is_some_and(|ids| ids.ids.matches(&target.media.ids))
+                        && item
+                            .episode
+                            .as_ref()
+                            .is_some_and(|episode| (episode.season, episode.number) == number)
+                });
+                paused || !show.has_watched(number.0, number.1)
+            })
+            .collect()
     }
 
     async fn commit_and_refresh(&self, receipt: &TraktMutationReceipt) {

@@ -34,7 +34,7 @@ pub(crate) struct Metrics {
     header_icon: f32,
 }
 
-pub(crate) fn metrics(width: f32) -> Metrics {
+pub(crate) fn metrics(width: f32, height: f32) -> Metrics {
     let [pad, bottom, title, header, header_icon] = match width {
         w if w >= 1440. => [28., 28., 28., 44., 26.],
         w if w >= 1024. => [24., 24., 24., 42., 24.],
@@ -46,14 +46,15 @@ pub(crate) fn metrics(width: f32) -> Metrics {
         w if w >= 1024. => (15., 13.),
         _ => (14., 12.),
     };
+    let scale = crate::presentation::player_scale(width, height);
     Metrics {
-        pad,
-        bottom,
-        title,
-        episode,
-        meta,
-        header,
-        header_icon,
+        pad: pad * scale,
+        bottom: bottom * scale,
+        title: title * scale,
+        episode: episode * scale,
+        meta: meta * scale,
+        header: header * scale,
+        header_icon: header_icon * scale,
     }
 }
 
@@ -80,8 +81,8 @@ fn time(ms: i64) -> String {
     }
 }
 
-fn position(x: f32, width: f32, duration_ms: i64) -> i64 {
-    let pad = metrics(width).pad;
+fn position(x: f32, width: f32, height: f32, duration_ms: i64) -> i64 {
+    let pad = metrics(width, height).pad;
     let fraction = ((x - pad) / (width - 2. * pad).max(1.)).clamp(0., 1.);
     (fraction as f64 * duration_ms.max(0) as f64).round() as i64
 }
@@ -334,6 +335,7 @@ impl Player {
         let full = window.is_fullscreen();
         let close = crate::locale::tr(cx, "compose_player_close", "Close player");
         let inset = if self.pip.is_some() { 10. } else { 0. };
+        let scale = Ink::of(cx).scale;
         let circle = |item: Stateful<Div>, glyph| {
             item.size(px(m.header))
                 .bg(rgba(0x00000059))
@@ -341,9 +343,9 @@ impl Player {
         };
         row()
             .absolute()
-            .top(px(m.bottom + inset))
-            .right(px(m.pad + inset))
-            .gap(px(10.))
+            .top(px(m.bottom + inset * scale))
+            .right(px(m.pad + inset * scale))
+            .gap(px(10. * scale))
             .when(self.pip.is_some(), |row| {
                 let label = crate::locale::tr(cx, "compose_player_lock_controls", "Lock player controls");
                 row.child(circle(
@@ -410,12 +412,14 @@ impl Player {
 
     /// `bufferingStatus`, a little above the middle.
     fn buffering(&self, width: f32, cx: &Context<Self>) -> Div {
+        let scale = Ink::of(cx).scale;
         let (lift, size) = match width {
             w if w >= 1440. => (24., 44.),
             w if w >= 1024. => (18., 42.),
             w if w >= 768. => (14., 38.),
             _ => (10., 34.),
         };
+        let (lift, size) = (lift * scale, size * scale);
         let color = rgb(Ink::of(cx).accent);
         row()
             .absolute()
@@ -439,13 +443,14 @@ impl Player {
         let current = self.scrub_ms.unwrap_or(state.position_ms);
         let fraction = |ms: i64| (ms as f32 / state.duration_ms.max(1) as f32).clamp(0., 1.);
         let ink = Ink::of(cx);
+        let scale = ink.scale;
         let fill = |ms, color: gpui::Rgba| {
             div()
                 .absolute()
                 .h_full()
                 .w(relative(fraction(ms)))
-                .rounded_tl(px(5.))
-                .rounded_bl(px(5.))
+                .rounded_tl(px(5. * scale))
+                .rounded_bl(px(5. * scale))
                 // GPUI does not clip it to the corners of the track.
                 .when(fraction(ms) >= 0.996, |fill| fill.rounded_full())
                 .bg(color)
@@ -456,7 +461,7 @@ impl Player {
             .overflow_hidden()
             .occlude()
             .w_full()
-            .h(px(10.))
+            .h(px(10. * scale))
             .rounded_full()
             .relative()
             .bg(rgba(0xffffff4d))
@@ -482,8 +487,8 @@ impl Player {
                             .left(relative(at))
                             .top_0()
                             .h_full()
-                            .w(px(2.))
-                            .ml(px(-1.))
+                            .w(px(2. * scale))
+                            .ml(px(-1. * scale))
                             .bg(rgba(0x00000099))
                     })
                 }))
@@ -500,6 +505,7 @@ impl Player {
                         view.scrub_ms = Some(position(
                             e.position.x.into(),
                             window.viewport_size().width.into(),
+                            window.viewport_size().height.into(),
                             duration,
                         ));
                         view.interact(cx);
@@ -511,6 +517,8 @@ impl Player {
     fn actions(&self, width: f32, cx: &Context<Self>) -> Div {
         let pip = self.pip.is_some();
         let wide = width >= DESKTOP;
+        let ink = Ink::of(cx);
+        let scale = ink.scale;
         let (glyph, action) = self.play_button();
         let fit = match self.resize_mode {
             nuvio_core::ResizeMode::Fit => crate::locale::tr(cx, "compose_player_resize_fit", "Fit"),
@@ -536,28 +544,27 @@ impl Player {
             text("compose_player_chapters", "Chapters"),
             text("cd_stream_info", "Stream info"),
         );
-        let ink = Ink::of(cx);
         let strong = ink.strong;
         let item = |button: Stateful<Div>, glyph, label: String, primary: bool| {
             let color = if primary { ink.on_accent } else { 0xffffff };
-            let size = if wide { 24. } else { 18. };
+            let size = if wide { 24. } else { 18. } * scale;
             let button = button
                 .text_color(rgb(color))
                 .child(icon(glyph, size).text_color(rgb(color)));
             if pip {
-                button.size(px(40.))
+                button.size(px(40. * scale))
             } else if wide {
-                button.size(px(48.))
+                button.size(px(48. * scale))
             } else if width < 600. {
                 // Keep all five actions usable below the minimum width of the reference pill.
-                button.w(px(36.)).h(px(42.))
+                button.w(px(36. * scale)).h(px(42. * scale))
             } else {
                 button
                     .flex_shrink(1.)
                     .min_w_0()
-                    .h(px(42.))
-                    .px(px(12.))
-                    .gap(px(8.))
+                    .h(px(42. * scale))
+                    .px(px(12. * scale))
+                    .gap(px(8. * scale))
                     // CSS clips a leading character rather than replacing it with
                     // only an ellipsis. Keep short native labels (e.g. "1x") at
                     // their intrinsic minimum; a synthetic minimum redistributes
@@ -566,7 +573,7 @@ impl Player {
                         div()
                             .min_w_0()
                             .overflow_hidden()
-                            .child(div().min_w(px(16.)).truncate().child(label))
+                            .child(div().min_w(px(16. * scale)).truncate().child(label))
                     } else {
                         div().min_w_0().truncate().child(label)
                     })
@@ -574,18 +581,18 @@ impl Player {
         };
         row()
             .min_w_0()
-            .when(wide, |row| row.gap(px(10.)))
+            .when(wide, |row| row.gap(px(10. * scale)))
             .when(!wide, |row| {
-                row.px(px(4.))
-                    .py(px(2.))
-                    .rounded(px(24.))
+                row.px(px(4. * scale))
+                    .py(px(2. * scale))
+                    .rounded(px(24. * scale))
                     .border_1()
                     .border_color(rgba(0xffffff33))
                     .bg(rgba(0x00000080))
                     .overflow_hidden()
             })
-            .text_size(px(12.))
-            .line_height(px(14.4))
+            .text_size(px(12. * scale))
+            .line_height(px(14.4 * scale))
             .font_weight(FontWeight::NORMAL)
             .child(item(
                 button("playback", action, cx, |v, _, _| v.send(Command::Toggle))
@@ -661,6 +668,24 @@ impl Player {
                     false,
                 ))
             })
+            .when(
+                !pip
+                    && self
+                        .disc_playback
+                        .as_ref()
+                        .is_some_and(|disc| disc.titles.len() > 1),
+                |row| {
+                    let disc = text("player_disc_titles", "Disc titles");
+                    row.child(item(
+                        button("disc-titles", disc, cx, |v, _, cx| {
+                            v.toggle_panel(Panel::DiscTitles, cx)
+                        }),
+                        "icon-chapters",
+                        disc.into(),
+                        false,
+                    ))
+                },
+            )
             .when(!pip && self.has_playback_chapters(), |row| {
                 row.child(item(
                     button("chapters", chapters, cx, |v, _, cx| {
@@ -779,6 +804,8 @@ impl Player {
         );
         let muted = state.volume_level == 0.;
         let text = |key, fallback: &'static str| crate::locale::tr(cx, key, fallback);
+        let ink = Ink::of(cx);
+        let scale = ink.scale;
         let wide = width >= DESKTOP;
         let pip = self.pip.is_some();
         let slider = if pip {
@@ -787,7 +814,7 @@ impl Player {
             150.
         } else {
             144.
-        };
+        } * scale;
         let show_slider = (pip && width >= 440.) || (!pip && width >= 600.);
         let gap = if pip {
             8.
@@ -795,16 +822,16 @@ impl Player {
             18.
         } else {
             16.
-        };
-        let clock_size = if wide { 18. } else { 12. };
+        } * scale;
+        let clock_size = if wide { 18. } else { 12. } * scale;
         // Equivalent painted tabular widths in Chromium and the native text
         // shaper; retain the exact CSS line box for the row and its hit target.
         let clock_font = if cfg!(target_os = "linux") {
             if wide { 17.7 } else { 11.5 }
         } else {
             clock_size
-        };
-        let volume_size = if wide { 34. } else { 30. };
+        } * scale;
+        let volume_size = if wide { 34. } else { 30. } * scale;
         div()
             .absolute()
             .left(px(m.pad))
@@ -833,13 +860,13 @@ impl Player {
                                 .into_iter()
                                 .map(|line| div().flex().child(line.relative().child(self.text_area()))),
                         )
-                        .child(div().h(px(10.))),
+                        .child(div().h(px(10. * scale))),
                 )
             })
             .child(self.timeline(cx))
             .child(
                 row()
-                    .mt(px(16.))
+                    .mt(px(16. * scale))
                     .justify_between()
                     .gap(px(if pip {
                         8.
@@ -847,7 +874,7 @@ impl Player {
                         18.
                     } else {
                         24.
-                    }))
+                    } * scale))
                     .child(self.actions(width, cx))
                     .child(
                         row()
@@ -867,8 +894,8 @@ impl Player {
                                             cx,
                                             |v, _, cx| v.mute(cx),
                                         )
-                                        .size(px(if wide { 48. } else { 42. }))
-                                        .m(px(if wide { -7. } else { -6. }))
+                                        .size(px((if wide { 48. } else { 42. }) * scale))
+                                        .m(px((if wide { -7. } else { -6. }) * scale))
                                         .pr(px(2.))
                                         .child(icon(
                                             if muted { "icon-volume-muted" } else { "icon-volume" },
@@ -951,6 +978,7 @@ impl Player {
                 position(
                     e.position.x.into(),
                     window.viewport_size().width.into(),
+                    window.viewport_size().height.into(),
                     self.output.playback.duration_ms,
                 )
             });
@@ -984,6 +1012,7 @@ impl Player {
             let at = position(
                 e.position.x.into(),
                 window.viewport_size().width.into(),
+                window.viewport_size().height.into(),
                 self.output.playback.duration_ms,
             );
             self.send(Command::SeekTo(at));
@@ -1042,9 +1071,18 @@ impl Player {
         let viewport = crate::title_bar::room(window);
         let width: f32 = viewport.width.into();
         let height: f32 = viewport.height.into();
+        if let Some(commands) = &self.commands {
+            commands.set_caption_scale(crate::presentation::player_scale(width, height));
+            commands.set_display_refresh(
+                window
+                    .refresh_interval(cx)
+                    .map(|interval| 1.0 / interval.as_secs_f64()),
+                window.is_fullscreen() && window.is_visible(),
+            );
+        }
         let ink = match &self.desktop {
-            Some(desktop) => Ink::new(crate::desktop::palette_of(desktop), width),
-            None => Ink::new(ink::plain(), width),
+            Some(desktop) => Ink::new(crate::desktop::palette_of(desktop), width, height),
+            None => Ink::new(ink::plain(), width, height),
         };
         if cx.try_global::<Ink>() != Some(&ink) {
             cx.set_global(ink);
@@ -1134,7 +1172,7 @@ impl Player {
         if !visible && picture && over && self.output.error.is_none() {
             crate::pointer::hide(window, cx);
         }
-        let m = metrics(width);
+        let m = metrics(width, height);
         if !picture
             && self.output.playback.loading
             && self.interface.loading_overlay
@@ -1187,12 +1225,12 @@ impl Player {
                 |row| {
                     row.child(
                         button("unlock", label, cx, |v, _, _| v.pip_locked = false)
-                            .size(px(52.))
+                            .size(px(52. * Ink::of(cx).scale))
                             .bg(rgba(0x121318d1))
                             .hover(|s| s.bg(rgba(0x1e202af2)))
                             .border_1()
                             .border_color(rgba(0xffffff38))
-                            .child(icon("icon-lock-open", 26.)),
+                            .child(icon("icon-lock-open", 26. * Ink::of(cx).scale)),
                     )
                 },
             ));
@@ -1219,7 +1257,7 @@ impl Player {
             && self.panel.is_none()
             && !self.playback_panel_open()
             && !self.still_watching_open())
-        .then(|| self.party_pill(width, transport, cx))
+        .then(|| self.party_pill(width, height, transport, cx))
         .flatten();
         let below_pill = party_pill.is_some();
         let goal = if transport { 1. } else { 0. };
@@ -1297,8 +1335,8 @@ impl Player {
                         .id("native-chapter-title")
                         .child(self.text_area())
                         .absolute()
-                        .right(px(24.))
-                        .bottom(px(120.))
+                        .right(px(24. * m.pad / 24.))
+                        .bottom(px(120. * m.bottom / 24.))
                         .max_w(px(width * 0.45))
                         .text_sm()
                         .line_clamp(1)
@@ -1346,6 +1384,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn metrics_shrink_together_at_720p_and_keep_the_desktop_sizes_above_it() {
+        let hd = metrics(1280., 720.);
+        let desktop = metrics(1280., 820.);
+        let scale = 720. / 820.;
+        assert!((hd.pad - 24. * scale).abs() < 1e-4);
+        assert!((hd.bottom - 24. * scale).abs() < 1e-4);
+        assert!((hd.header - 42. * scale).abs() < 1e-4);
+        assert!((hd.header_icon - 24. * scale).abs() < 1e-4);
+        assert!((hd.title - 24. * scale).abs() < 1e-4);
+        assert_eq!((desktop.pad, desktop.bottom, desktop.header), (24., 24., 42.));
+        assert_eq!(metrics(1920., 1080.).header, 44.);
+        let small = metrics(1024., 600.);
+        assert!((small.pad - 24. * 0.75).abs() < 1e-4);
+    }
+
+    #[test]
     fn a_click_on_the_shades_and_texts_of_the_controls_is_not_one_on_the_picture() {
         let area =
             |x: f32, y: f32, w: f32, h: f32| Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)));
@@ -1388,17 +1442,17 @@ mod tests {
             (1024., 268.),
             (1440., 374.),
         ] {
-            assert_eq!(position(x, width, 20_000), 5_000);
+            assert_eq!(position(x, width, 820., 20_000), 5_000);
         }
     }
 
     #[test]
     fn seeking_accounts_for_padding_and_clamps_to_media() {
         for width in [320., 768., 1024., 1440.] {
-            assert_eq!(position(5., width, 10_000), 0);
-            assert_eq!(position(width / 2., width, 10_000), 5000);
-            assert_eq!(position(width + 1., width, 10_000), 10_000);
-            assert_eq!(position(width, width, -1), 0);
+            assert_eq!(position(5., width, 820., 10_000), 0);
+            assert_eq!(position(width / 2., width, 820., 10_000), 5000);
+            assert_eq!(position(width + 1., width, 820., 10_000), 10_000);
+            assert_eq!(position(width, width, 820., -1), 0);
         }
     }
 }

@@ -738,17 +738,15 @@ async fn change_history(
     items: Vec<TrackingHistoryItem>,
     remove: bool,
 ) -> Result<TrackingMutationResult, MdbListError> {
+    let now: &(dyn Fn() -> i64 + Send + Sync) = &nuvio_core::release_date::now_epoch_ms;
     let result = refresh_failed_write(
         app,
         bound,
-        services::change_history(
-            &bound.sync,
-            scope,
-            items,
-            remove,
-            &nuvio_core::release_date::now_epoch_ms,
-        )
-        .await,
+        if remove {
+            services::change_history(&bound.sync, scope, items, true, now).await
+        } else {
+            services::add_missing_history(&bound.sync, scope, items, now).await
+        },
     )?;
     if bound
         .sync

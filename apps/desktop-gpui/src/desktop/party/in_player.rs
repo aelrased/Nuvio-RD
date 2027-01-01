@@ -269,37 +269,44 @@ impl Player {
 
     /// `partyPill`: the faces over the picture with what the room says, while the controls are there or
     /// it has to be read.
-    pub(crate) fn party_pill(&self, width: f32, controls: bool, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn party_pill(
+        &self,
+        width: f32,
+        height: f32,
+        controls: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let a = self.desktop.as_ref()?;
         let room = &a.party.panel;
         if !room.active || room.members.is_empty() || !(controls || room.pill_pinned) {
             return None;
         }
         let ink = Ink::of(cx);
-        let m = metrics(width);
+        let m = metrics(width, height);
         let label = Some(room.pill_message.clone()).filter(|message| !message.is_empty());
         let label = label.unwrap_or_else(|| tr(cx, "party_title", "Watch party").to_owned());
         let count = a.party.state.chat.unread;
+        let s = ink.scale;
         let badge = (count > 0).then(|| {
             row()
                 .flex_none()
-                .gap(px(4.))
-                .px(px(7.))
-                .py(px(2.))
+                .gap(px(4. * s))
+                .px(px(7. * s))
+                .py(px(2. * s))
                 .rounded_full()
                 .bg(rgb(ink.accent))
                 .text_color(rgb(ink.on_accent))
-                .text_size(px(11.))
-                .line_height(px(16.))
+                .text_size(px(11. * s))
+                .line_height(px(16. * s))
                 .font_weight(FontWeight::BOLD)
-                .child(icon("icon-chat", 12.).text_color(rgb(ink.on_accent)))
+                .child(icon("icon-chat", 12. * s).text_color(rgb(ink.on_accent)))
                 .child(unread(count))
         });
         let message = (!room.pill_message.is_empty()).then(|| {
-            words(14., 20.)
+            words(14. * s, 20. * s)
                 .min_w_0()
                 .truncate()
-                .pr(px(6.))
+                .pr(px(6. * s))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(room.pill_message.clone())
         });
@@ -311,15 +318,15 @@ impl Player {
             .tab_index(0)
             .occlude()
             .cursor_pointer()
-            .max_w(px((width - 2. * m.pad - 260.).clamp(60., 560.)))
-            .gap(px(10.))
-            .p(px(6.))
+            .max_w(px((width - 2. * m.pad - 260. * s).clamp(60., 560. * s)))
+            .gap(px(10. * s))
+            .p(px(6. * s))
             .rounded_full()
             .border_2()
             .border_color(rgba(0))
             .focus_visible(move |pill| pill.border_color(rgb(ring)))
             .text_color(rgb(0xffffff))
-            .child(stack(room, 28., a, ink))
+            .child(stack(room, 28. * s, a, ink))
             .children(badge)
             .children(message)
             .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {

@@ -137,6 +137,75 @@ fn is_local_file_url(source: &str) -> bool {
     }
 }
 
+/// The internally generated Blu-ray timeline (`edl://%<seconds>%<path>;…`). Only accepted when
+/// every segment is itself an allowed local path or HTTP(S) URL, and no mpv EDL directives
+/// (`!…`) are present. The general player allow-list still refuses user-supplied `edl://` URLs.
+pub fn is_allowed_generated_edl(source: &str, trusted_unc_roots: &[String]) -> bool {
+    let Some(body) = source.trim().strip_prefix("edl://") else {
+        return false;
+    };
+    if body.is_empty() {
+        return false;
+    }
+    let mut segments = 0usize;
+    for part in body.split(';') {
+        if part.is_empty() {
+            continue;
+        }
+        let Some(rest) = part.strip_prefix('%') else {
+            return false;
+        };
+        let Some((length, parameters)) = rest.split_once('%') else {
+            return false;
+        };
+        let Ok(seconds) = length.parse::<f64>() else {
+            return false;
+        };
+        if !seconds.is_finite() || seconds < 0.0 || parameters.is_empty() {
+            return false;
+        }
+        if parameters.starts_with('!') || parameters.contains('\0') {
+            return false;
+        }
+        let Some(decoded) = percent_decode_utf8(parameters) else {
+            return false;
+        };
+        if decoded.starts_with('!')
+            || decoded.starts_with('%')
+            || decoded.contains('\0')
+            || !is_allowed_player_source_in(&decoded, trusted_unc_roots)
+        {
+            return false;
+        }
+        segments += 1;
+    }
+    segments > 0
+}
+
+fn percent_decode_utf8(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = *bytes.get(index + 1)?;
+            let low = *bytes.get(index + 2)?;
+            let hex = |byte: u8| match byte {
+                b'0'..=b'9' => Some(byte - b'0'),
+                b'a'..=b'f' => Some(byte - b'a' + 10),
+                b'A'..=b'F' => Some(byte - b'A' + 10),
+                _ => None,
+            };
+            out.push((hex(high)? << 4) | hex(low)?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// [`is_allowed_player_source`], plus a UNC path or `file://server/share/…` URL inside one of
 /// `trusted_unc_roots` (fix review RSEC-01). The app passes its own data directory when Windows
 /// folder redirection put it on a file server: the user's profile already signs in to that server,
@@ -267,6 +336,39 @@ mod tests {
         ] {
             assert!(!is_allowed_player_source_in(source, &roots()), "{source}");
         }
+    }
+
+    #[test]
+    fn generated_bluray_edl_only_accepts_safe_segments() {
+        let roots = roots();
+        assert!(is_allowed_generated_edl(
+            "edl://%3600.000%C%3A%2Fdisc%2F00001.m2ts;%1800.000%C%3A%2Fdisc%2F00002.m2ts;",
+            &roots
+        ));
+        assert!(is_allowed_generated_edl(
+            "edl://%10.000%https%3A%2F%2Fcdn.example%2Fa.m2ts;",
+            &roots
+        ));
+        for bad in [
+            "",
+            "edl://",
+            "edl://%10%",
+            "edl://10%C%3A%2Fdisc%2Fa.m2ts;",
+            "edl://%10%!new_stream;%10%C%3A%2Fdisc%2Fa.m2ts;",
+            "edl://%10%!new_stream;",
+            "edl://%10%smb%3A%2F%2Fhost%2Fshare%2Fa.m2ts;",
+            "edl://%10%memory%3A%2F%2F%23EXTM3U;",
+            "edl://%10%https%3A%2F%2Fcdn.example%2Fa.m2ts;%10%!new_stream;",
+            "edl://%NaN%C%3A%2Fdisc%2Fa.m2ts;",
+            "edl://%10%C%3A%2Fdisc%2Fa%00.m2ts;",
+        ] {
+            assert!(!is_allowed_generated_edl(bad, &roots), "{bad}");
+        }
+        // The user-facing allow-list still refuses edl://.
+        assert!(!is_allowed_player_source_in(
+            "edl://%3600.000%C%3A%2Fdisc%2F00001.m2ts;",
+            &roots
+        ));
     }
 
     #[test]

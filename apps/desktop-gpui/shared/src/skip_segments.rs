@@ -249,26 +249,29 @@ impl SkipSegments {
 
     // ---- Providers ----
 
+    /// `(intervals, complete)`: a failed request must not reach the cache, so the next play asks
+    /// again (`SkipIntroRepository` caches only a complete lookup).
     async fn fetch_from_introdb(
         &self,
         context: &Context<'_>,
         imdb_id: &str,
         season: i32,
         episode: i32,
-    ) -> Vec<SkipInterval> {
+    ) -> (Vec<SkipInterval>, bool) {
         let Some(url) = context
             .introdb_url
             .as_deref()
             .and_then(|base| introdb_segments_url(base, imdb_id, Some((season, episode))))
         else {
-            return Vec::new();
+            return (Vec::new(), true);
         };
-        context
-            .get_text(&url)
-            .await
-            .and_then(|text| serde_json::from_str::<IntroDbSegmentsResponse>(&text).ok())
-            .map(|response| response.episode_intervals())
-            .unwrap_or_default()
+        let Some(text) = context.get_text(&url).await else {
+            return (Vec::new(), false);
+        };
+        match serde_json::from_str::<IntroDbSegmentsResponse>(&text) {
+            Ok(response) => (response.episode_intervals(), true),
+            Err(_) => (Vec::new(), false),
+        }
     }
 
     async fn fetch_from_aniskip(
@@ -276,12 +279,11 @@ impl SkipSegments {
         context: &Context<'_>,
         mal_id: &str,
         episode: i32,
-    ) -> Vec<SkipInterval> {
-        context
-            .get_text(&aniskip_url(mal_id, episode))
-            .await
-            .map(|body| aniskip_intervals(&body))
-            .unwrap_or_default()
+    ) -> (Vec<SkipInterval>, bool) {
+        match context.get_text(&aniskip_url(mal_id, episode)).await {
+            Some(body) => (aniskip_intervals(&body), true),
+            None => (Vec::new(), false),
+        }
     }
 
     async fn query_anime_skip(&self, context: &Context<'_>, client_id: &str, query: &str) -> Option<String> {
@@ -305,31 +307,34 @@ impl SkipSegments {
         context: &Context<'_>,
         anilist_id: &str,
         episode: i32,
-    ) -> Vec<SkipInterval> {
+    ) -> (Vec<SkipInterval>, bool) {
         let client_id = context.settings.anime_skip_client_id.trim().to_string();
         if client_id.is_empty() || !context.settings.anime_skip_enabled {
-            return Vec::new();
+            return (Vec::new(), true);
         }
         let cached = lock(&self.anime_skip_shows).get(anilist_id).cloned();
-        let show_ids = match cached {
-            Some(Some(show_id)) => vec![show_id],
-            Some(None) => Vec::new(),
+        let (show_ids, mut complete) = match cached {
+            Some(Some(show_id)) => (vec![show_id], true),
+            Some(None) => (Vec::new(), true),
             None => {
-                let ids = self
+                let Some(body) = self
                     .query_anime_skip(context, &client_id, &anime_skip_shows_query(anilist_id))
                     .await
-                    .map(|body| anime_skip_show_ids(&body))
-                    .unwrap_or_default();
+                else {
+                    return (Vec::new(), false);
+                };
+                let ids = anime_skip_show_ids(&body);
                 match ids.len() {
                     0 => {
                         lock(&self.anime_skip_shows).insert(anilist_id.to_string(), None);
                     }
                     1 => {
-                        lock(&self.anime_skip_shows).insert(anilist_id.to_string(), Some(ids[0].clone()));
+                        lock(&self.anime_skip_shows)
+                            .insert(anilist_id.to_string(), Some(ids[0].clone()));
                     }
                     _ => {}
                 }
-                ids
+                (ids, true)
             }
         };
         for show_id in show_ids {
@@ -337,15 +342,16 @@ impl SkipSegments {
                 .query_anime_skip(context, &client_id, &anime_skip_episodes_query(&show_id))
                 .await
             else {
+                complete = false;
                 continue;
             };
             if let Some(intervals) = anime_skip_episode_intervals(&body, episode, None)
                 && !intervals.is_empty()
             {
-                return intervals;
+                return (intervals, complete);
             }
         }
-        Vec::new()
+        (Vec::new(), complete)
     }
 
     fn cached(&self, key: &str) -> Option<Vec<SkipInterval>> {
@@ -355,6 +361,15 @@ impl SkipSegments {
     fn store(&self, key: String, intervals: Vec<SkipInterval>) -> Vec<SkipInterval> {
         lock(&self.intervals).insert(key, intervals.clone());
         intervals
+    }
+
+    /// Store only when every provider answered; a failed lookup is asked again next time.
+    fn store_complete(&self, key: String, intervals: Vec<SkipInterval>, complete: bool) -> Vec<SkipInterval> {
+        if complete {
+            self.store(key, intervals)
+        } else {
+            intervals
+        }
     }
 
     // ---- `SkipIntroRepository` ----
@@ -409,11 +424,10 @@ impl SkipSegments {
         let Some(url) = introdb_segments_url(&base_url, &imdb_id, None) else {
             return Vec::new();
         };
-        let Some(response) = context
-            .get_text(&url)
-            .await
-            .and_then(|text| serde_json::from_str::<IntroDbSegmentsResponse>(&text).ok())
-        else {
+        let Some(text) = context.get_text(&url).await else {
+            return Vec::new();
+        };
+        let Ok(response) = serde_json::from_str::<IntroDbSegmentsResponse>(&text) else {
             return Vec::new();
         };
         self.store(key, response.movie_intervals())
@@ -435,7 +449,7 @@ impl SkipSegments {
             if context.introdb_url.is_some() {
                 self.fetch_from_introdb(context, imdb_id, season, episode).await
             } else {
-                Vec::new()
+                (Vec::new(), true)
             }
         };
         let anime = async {
@@ -455,19 +469,21 @@ impl SkipSegments {
                 async {
                     match &mal {
                         Some(mal) => self.fetch_from_aniskip(context, mal, anime_episode).await,
-                        None => Vec::new(),
+                        None => (Vec::new(), true),
                     }
                 },
                 async {
                     match &anilist {
                         Some(anilist) => self.fetch_from_anime_skip(context, anilist, anime_episode).await,
-                        None => Vec::new(),
+                        None => (Vec::new(), true),
                     }
                 }
             )
         };
         let (introdb, (aniskip, anime_skip)) = futures::join!(introdb, anime);
-        self.store(key, merge_by_priority(&[introdb, aniskip, anime_skip]))
+        let complete = introdb.1 && aniskip.1 && anime_skip.1;
+        let merged = merge_by_priority(&[introdb.0, aniskip.0, anime_skip.0]);
+        self.store_complete(key, merged, complete)
     }
 
     /// `getSkipIntervalsForMal` / `getSkipIntervalsForKitsu`: AniSkip (MAL), Anime-Skip (AniList)
@@ -495,7 +511,7 @@ impl SkipSegments {
         let anilist = ids.as_ref().and_then(|ids| ids.anilist.clone());
         let introdb = async {
             let Some(imdb) = resolved_imdb.as_deref().filter(|_| context.introdb_url.is_some()) else {
-                return Vec::new();
+                return (Vec::new(), true);
             };
             let tvdb = if imdb_season.is_none() && ids.is_some() {
                 self.resolve_episode_tvdb(context, source, id, episode).await
@@ -503,7 +519,7 @@ impl SkipSegments {
                 None
             };
             let Some(season) = imdb_season.or(tvdb.map(|(season, _)| season)) else {
-                return Vec::new();
+                return (Vec::new(), true);
             };
             let introdb_episode = imdb_episode
                 .or(tvdb.map(|(_, episode)| episode))
@@ -514,17 +530,19 @@ impl SkipSegments {
         let aniskip = async {
             match &mal {
                 Some(mal) => self.fetch_from_aniskip(context, mal, episode).await,
-                None => Vec::new(),
+                None => (Vec::new(), true),
             }
         };
         let anime_skip = async {
             match &anilist {
                 Some(anilist) => self.fetch_from_anime_skip(context, anilist, episode).await,
-                None => Vec::new(),
+                None => (Vec::new(), true),
             }
         };
         let (introdb, aniskip, anime_skip) = futures::join!(introdb, aniskip, anime_skip);
-        self.store(key, merge_by_priority(&[introdb, aniskip, anime_skip]))
+        let complete = introdb.1 && aniskip.1 && anime_skip.1;
+        let merged = merge_by_priority(&[introdb.0, aniskip.0, anime_skip.0]);
+        self.store_complete(key, merged, complete)
     }
 
     /// The player's lookup (`PlayerScreenRuntimeEffects`): a movie by its ids, an episode by its

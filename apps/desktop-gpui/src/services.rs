@@ -724,14 +724,38 @@ impl Data {
         Ok(details)
     }
     async fn read_title(&self, addons: &[AddonManifest], kind: &str, id: &str) -> Result<MetaDetails> {
+        let started = std::time::Instant::now();
         let lookup = self.metadata_lookup_id(kind, id).await;
+        // Ask every addon that can answer at once: a slow or empty addon no longer holds back
+        // the page while the next one is only tried after it failed.
+        let mut asks = futures::stream::FuturesUnordered::new();
         for m in addons {
             for query in std::iter::once(lookup.as_str()).chain((lookup != id).then_some(id)) {
-                if m.supports_resource("meta", kind, query)
-                    && let Ok(meta) = self.client.fetch_meta(m, kind, query, None).await
-                {
-                    return Ok(self.enrich_metadata(meta, id).await);
+                if m.supports_resource("meta", kind, query) {
+                    let client = self.client.clone();
+                    let manifest = m.clone();
+                    let kind = kind.to_owned();
+                    let query = query.to_owned();
+                    asks.push(async move {
+                        let asked = std::time::Instant::now();
+                        let fetched = client.fetch_meta(&manifest, &kind, &query, None).await;
+                        log::debug!(
+                            target: "nuvio::meta",
+                            "{kind} {query}: addon \"{}\" meta {} in {} ms",
+                            manifest.name,
+                            if fetched.is_ok() { "ok" } else { "failed" },
+                            asked.elapsed().as_millis()
+                        );
+                        fetched
+                    });
                 }
+            }
+        }
+        while let Some(fetched) = asks.next().await {
+            if let Ok(meta) = fetched {
+                let enriched = self.enrich_metadata(meta, id).await;
+                log::info!(target: "nuvio::meta", "{kind} {id}: details in {} ms", started.elapsed().as_millis());
+                return Ok(enriched);
             }
         }
         self.standalone_metadata(kind, id)

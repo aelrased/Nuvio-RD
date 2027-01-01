@@ -519,9 +519,91 @@ pub fn mpv_end_file_error_message(
     )
 }
 
+/// Actionable guidance when libmpv gave up on the audio output, the audio device or the
+/// passthrough bitstream rather than on the media or network.
+pub fn audio_output_error_hint(log_line: Option<&str>, passthrough: bool) -> Option<&'static str> {
+    let log = log_line?.to_lowercase();
+    let audio = log.contains("audio output")
+        || log.contains("audio device")
+        || log.contains("ao:")
+        || log.contains("ao_")
+        || log.contains("audio chain")
+        || log.contains("audio-exclusive")
+        || log.contains("audio exclusive")
+        || log.contains("spdif")
+        || log.contains("passthrough");
+    if !audio {
+        return None;
+    }
+    let failed = log.contains("init")
+        || log.contains("could not open")
+        || log.contains("failed")
+        || log.contains("busy")
+        || log.contains("in use")
+        || log.contains("unavailable")
+        || log.contains("exclusive")
+        || log.contains("rejected")
+        || log.contains("not supported")
+        || log.contains("unsupported")
+        || log.contains("no sound")
+        || log.contains("spdif")
+        || log.contains("passthrough");
+    if !failed {
+        return None;
+    }
+    if log.contains("busy") || log.contains("in use") || log.contains("unavailable") {
+        return Some(
+            "The audio device is busy or unavailable. Close other apps using it or choose another output device in your system sound settings.",
+        );
+    }
+    if passthrough {
+        return Some(
+            "Audio passthrough could not start: the audio device or receiver rejected this format. Turn off audio passthrough or choose SPDIF in Settings > Playback > Audio; decoded audio still works.",
+        );
+    }
+    Some("The audio output could not start. Check the system audio device and try another output device.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_output_failures_get_actionable_guidance() {
+        assert_eq!(audio_output_error_hint(None, false), None);
+        assert_eq!(
+            audio_output_error_hint(Some("HTTP error 403 Forbidden"), true),
+            None
+        );
+        assert!(
+            audio_output_error_hint(
+                Some("[ao] Could not open/initialize audio device (device busy) -> no sound."),
+                false
+            )
+            .unwrap()
+            .contains("busy or unavailable")
+        );
+        assert!(
+            audio_output_error_hint(
+                Some("[wasapi] Failed to initialize audio device (device busy)"),
+                true
+            )
+            .unwrap()
+            .contains("busy")
+        );
+        let rejected = audio_output_error_hint(
+            Some("[wasapi] AO: audio-exclusive rejected: format not supported for spdif"),
+            true,
+        )
+        .unwrap();
+        assert!(rejected.contains("Audio passthrough could not start"), "{rejected}");
+        assert!(rejected.contains("Settings > Playback > Audio"), "{rejected}");
+        assert!(
+            audio_output_error_hint(Some("[ao] Failed to initialize audio output"), false)
+                .unwrap()
+                .contains("audio output could not start")
+        );
+    }
 
     #[test]
     fn names_loading_failed_for_error_thirteen() {

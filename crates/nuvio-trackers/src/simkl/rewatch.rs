@@ -17,7 +17,7 @@ use super::mutations::{prior_episode_watch, to_simkl_media, to_simkl_media_type}
 use super::projections::parse_simkl_utc_epoch_ms;
 use crate::completion::TRACKING_COMPLETION_BAR_PERCENT;
 use crate::tracking::SimklRewatchMode;
-use crate::tracking_media::{TrackingMediaReference, TrackingScrobbleAction};
+use crate::tracking_media::{TrackingHistoryItem, TrackingMediaReference, TrackingScrobbleAction};
 
 /// `SIMKL_REWATCH_MIN_GAP_MS`: Simkl merges two watches of the same item this close together.
 const MIN_GAP_MS: i64 = 48 * 60 * 60 * 1_000;
@@ -78,6 +78,56 @@ pub fn should_record_rewatch_on_mark(
     (explicit_rewatch || is_repeat_viewing)
         && mode != SimklRewatchMode::Off
         && is_rewatch_plan_eligible(account_type)
+}
+
+/// `SimklHistoryMark`: a history item and whether the account already watched it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimklHistoryMark {
+    pub item: TrackingHistoryItem,
+    pub was_watched: bool,
+}
+
+/// `simklHistoryWrites`: skips already watched episodes without a rewatch session, and keeps a
+/// group that mixes a repeat with a first watch as first watches (the request body allows one
+/// flag per show entry).
+pub fn simkl_history_writes(marks: Vec<SimklHistoryMark>) -> Vec<TrackingHistoryItem> {
+    if marks.len() == 1 {
+        return marks.into_iter().map(|mark| mark.item).collect();
+    }
+    let mut groups: indexmap::IndexMap<String, Vec<SimklHistoryMark>> = indexmap::IndexMap::new();
+    for mark in marks {
+        groups
+            .entry(mark.item.media.stable_key())
+            .or_default()
+            .push(mark);
+    }
+    groups
+        .into_values()
+        .flat_map(|group| {
+            let pending: Vec<SimklHistoryMark> = group
+                .into_iter()
+                .filter(|mark| !mark.was_watched || mark.item.rewatch_id.is_some())
+                .collect();
+            let all_rewatch = pending.iter().all(|mark| mark.item.is_rewatch);
+            let none_rewatch = pending.iter().all(|mark| !mark.item.is_rewatch);
+            if all_rewatch || none_rewatch {
+                pending
+                    .into_iter()
+                    .map(|mark| mark.item)
+                    .collect::<Vec<_>>()
+            } else {
+                pending
+                    .into_iter()
+                    .filter(|mark| !mark.was_watched)
+                    .map(|mark| TrackingHistoryItem {
+                        is_rewatch: false,
+                        rewatch_id: None,
+                        ..mark.item
+                    })
+                    .collect()
+            }
+        })
+        .collect()
 }
 
 /// `simklHistoryRewatchWasRecorded`: the status alone can name a session the episode was not booked

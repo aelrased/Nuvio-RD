@@ -313,16 +313,15 @@ pub fn should_show_next_episode_card(
                 threshold_percent,
                 threshold_minutes_before_end,
             );
+            // A heuristic scene is only a guess: follow the user's threshold, but never
+            // before the outro ends. A known scene holds the card until it ends.
             let is_heuristic = post_credits.provider == "heuristic";
-            let scene_duration_ms = scene_end_ms - (post_credits.start_time * 1000.0) as i64;
-            let user_threshold_from_end_ms = duration_ms - user_trigger_ms;
-            return if is_heuristic && scene_duration_ms < user_threshold_from_end_ms {
-                false
-            } else if is_heuristic {
-                position_ms >= user_trigger_ms
+            let earliest_card_ms = if is_heuristic {
+                (post_credits.start_time * 1000.0) as i64
             } else {
-                position_ms >= scene_end_ms.max(user_trigger_ms)
+                scene_end_ms
             };
+            return position_ms >= earliest_card_ms.max(user_trigger_ms);
         }
 
         let latest_outro_end_ms = outro_segments
@@ -652,6 +651,57 @@ mod tests {
             2.0,
             3
         ));
+    }
+
+    #[test]
+    fn a_short_heuristic_tail_shows_the_next_episode_card_once_the_outro_ends() {
+        // Outro at 2524-2563 s, file of 2574 s. The 11 s tail is shorter than the
+        // threshold window in both modes (99% leaves 25.74 s, 1 minute leaves 60 s).
+        let short_tail = SkipInterval {
+            start_time: 2_524.0,
+            end_time: 2_563.0,
+            kind: "outro".into(),
+            provider: "introdb".into(),
+        };
+        for mode in [NextEpisodeThresholdMode::Percentage, NextEpisodeThresholdMode::MinutesBeforeEnd] {
+            let card_at = |position_ms: i64, intervals: &[SkipInterval]| {
+                should_show_next_episode_card(position_ms, 2_574_000, intervals, mode, 99.0, 1.0)
+            };
+            assert!(!card_at(2_562_999, std::slice::from_ref(&short_tail)));
+            assert!(card_at(2_563_000, std::slice::from_ref(&short_tail)));
+            assert!(card_at(2_574_000, std::slice::from_ref(&short_tail)));
+
+            // The latest outro decides when there are several.
+            let earlier = SkipInterval {
+                start_time: 2_500.0,
+                end_time: 2_520.0,
+                ..short_tail.clone()
+            };
+            let intervals = [earlier, short_tail.clone()];
+            assert!(!card_at(2_562_999, &intervals));
+            assert!(card_at(2_563_000, &intervals));
+
+            // A long heuristic tail still waits for the user's threshold.
+            let long_tail = SkipInterval {
+                start_time: 2_400.0,
+                end_time: 2_420.0,
+                ..short_tail.clone()
+            };
+            if mode == NextEpisodeThresholdMode::MinutesBeforeEnd {
+                assert!(!card_at(2_513_999, std::slice::from_ref(&long_tail)));
+                assert!(card_at(2_514_000, std::slice::from_ref(&long_tail)));
+            }
+
+            // An explicit post-credits scene still holds the card until the scene ends.
+            let scene = SkipInterval {
+                start_time: 2_563.0,
+                end_time: 2_571.0,
+                kind: "post-credits".into(),
+                provider: "introdb".into(),
+            };
+            assert!(!card_at(2_570_999, &[short_tail.clone(), scene.clone()]));
+            assert!(card_at(2_571_000, &[short_tail.clone(), scene]));
+        }
     }
 
     #[test]

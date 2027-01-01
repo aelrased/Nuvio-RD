@@ -160,6 +160,30 @@ pub const OWNED: &[OwnedKey] = &[
     },
     OwnedKey {
         section: "player_settings",
+        key: "audio_passthrough",
+        local: "audio_passthrough",
+        kind: SyncType::String,
+    },
+    OwnedKey {
+        section: "player_settings",
+        key: "audio_exclusive",
+        local: "audio_exclusive",
+        kind: SyncType::Boolean,
+    },
+    OwnedKey {
+        section: "player_settings",
+        key: "display_refresh_match",
+        local: "display_refresh_match",
+        kind: SyncType::String,
+    },
+    OwnedKey {
+        section: "player_settings",
+        key: "switch_display_refresh",
+        local: "switch_display_refresh",
+        kind: SyncType::Boolean,
+    },
+    OwnedKey {
+        section: "player_settings",
         key: "skip_intro_enabled",
         local: "skip_intro_enabled",
         kind: SyncType::Boolean,
@@ -1161,6 +1185,58 @@ mod tests {
                 None => self.0.borrow_mut().remove(key),
             };
         }
+    }
+
+    #[test]
+    fn audio_passthrough_settings_round_trip_and_default_safely_for_existing_profiles() {
+        let store = Memory::default();
+        store.set("audio_passthrough", Some("spdif"));
+        store.set("audio_exclusive", Some("true"));
+        let blob = export_blob(&store, None);
+        let player = &blob["features"]["player_settings"];
+        assert_eq!(player["audio_passthrough"]["type"], "string");
+        assert_eq!(player["audio_passthrough"]["value"], "spdif");
+        assert_eq!(player["audio_exclusive"], json!({"type": "boolean", "value": true}));
+
+        let fresh = Memory::default();
+        assert!(apply_blob(&fresh, &blob));
+        assert_eq!(fresh.get("audio_passthrough").as_deref(), Some("spdif"));
+        assert_eq!(fresh.get("audio_exclusive").as_deref(), Some("true"));
+
+        let legacy = Memory::default();
+        let legacy_blob = json!({"version": 4, "features": {"player_settings": {}}});
+        assert!(!apply_blob(&legacy, &legacy_blob));
+        assert_eq!(legacy.get("audio_passthrough"), None);
+        assert_eq!(legacy.get("audio_exclusive"), None);
+        assert_eq!(legacy.get("display_refresh_match"), None);
+    }
+
+    #[test]
+    fn display_refresh_matching_syncs_and_legacy_profiles_keep_off() {
+        let store = Memory::default();
+        store.set("display_refresh_match", Some("fullscreen"));
+        store.set("switch_display_refresh", Some("true"));
+        let blob = export_blob(&store, None);
+        assert_eq!(
+            blob["features"]["player_settings"]["display_refresh_match"]["value"],
+            "fullscreen"
+        );
+        assert_eq!(
+            blob["features"]["player_settings"]["switch_display_refresh"]["value"],
+            true
+        );
+        let pulled = Memory::default();
+        assert!(apply_blob(&pulled, &blob));
+        assert_eq!(
+            pulled.get("display_refresh_match").as_deref(),
+            Some("fullscreen")
+        );
+        assert_eq!(pulled.get("switch_display_refresh").as_deref(), Some("true"));
+        let legacy = Memory::default();
+        let legacy_blob = json!({"version": 4, "features": {"player_settings": {}}});
+        assert!(!apply_blob(&legacy, &legacy_blob));
+        assert_eq!(legacy.get("display_refresh_match"), None);
+        assert_eq!(legacy.get("switch_display_refresh"), None);
     }
 
     #[test]

@@ -254,11 +254,16 @@ impl Player {
             let broken = self.output.broken.as_deref()?;
             let text = |key: &str| Some(locale::resource(cx, key, "").to_owned());
             let texts = PlaybackErrorTexts::from_lookup(text);
-            Some(mpv_end_file_error_message(
+            let mut said = mpv_end_file_error_message(
                 broken.code,
                 broken.log.as_deref(),
                 &texts,
-            ))
+            );
+            if let Some(hint) = broken.hint.as_deref() {
+                said.push_str("\n\n");
+                said.push_str(hint);
+            }
+            Some(said)
         });
         let said = said.unwrap_or_else(|| error.to_owned());
         // It is one paragraph there.

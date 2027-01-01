@@ -191,7 +191,8 @@ impl Data {
         let (state, _) = PluginsUiState::restore(Some(stored), |scraper| {
             self.db.get_setting(&code_key(owner, scraper)).ok().flatten()
         });
-        Ok(Some(state))
+        // Orphaned rows of a repository that is no longer installed never run.
+        Ok(Some(nuvio_gpui_tracking::plugins::without_orphaned_scrapers(&state)))
     }
 
     /// `PluginRepository.executeScraper`: one provider's results for a title or episode.

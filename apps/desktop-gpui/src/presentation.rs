@@ -6,6 +6,17 @@
 
 use nuvio_core::ResizeMode;
 
+/// The player chrome and subtitle scale for a logical viewport. It never grows past the normal
+/// desktop size; shorter windows (720p and below) shrink together instead of leaving oversized
+/// controls and captions on screen. Width already has its own breakpoints, and DPI is folded into
+/// logical pixels by GPUI.
+pub(crate) fn player_scale(width: f32, height: f32) -> f32 {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return 1.0;
+    }
+    (height / 820.0).clamp(0.75, 1.0)
+}
+
 const MAX_EDGE: f64 = 4096.0;
 const MAX_PIXELS: f64 = 4096.0 * 2160.0;
 
@@ -144,6 +155,19 @@ mod tests {
         assert_eq!(frame_extent_with_captions([160, 90], hd), Some([1024, 576]));
         assert_eq!(frame_extent_with_captions([160, 90], uhd), Some([1920, 1080]));
         assert_eq!(frame_extent_with_captions([3840, 2160], uhd), Some([3840, 2160]));
+    }
+
+    #[test]
+    fn player_chrome_shrinks_at_720p_and_stays_put_above_the_desktop_baseline() {
+        assert!((player_scale(1280.0, 720.0) - 720.0 / 820.0).abs() < 1e-6);
+        assert!((player_scale(1024.0, 600.0) - 0.75).abs() < 1e-6);
+        assert_eq!(player_scale(480.0, 820.0), 1.0);
+        assert_eq!(player_scale(1920.0, 600.0), 0.75);
+        assert_eq!(player_scale(1280.0, 820.0), 1.0);
+        assert_eq!(player_scale(1920.0, 1080.0), 1.0);
+        assert_eq!(player_scale(2560.0, 1440.0), 1.0);
+        assert_eq!(player_scale(f32::NAN, 720.0), 1.0);
+        assert_eq!(player_scale(1280.0, 0.0), 1.0);
     }
 
     #[test]

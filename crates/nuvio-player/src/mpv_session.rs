@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use nuvio_core::media_source::is_allowed_player_source_in;
+use nuvio_core::media_source::{is_allowed_generated_edl, is_allowed_player_source_in};
 use nuvio_core::player::events;
 use nuvio_core::{
-    DecoderPriority, HardwareDecoder, MpvTrack, PLAYBACK_END_TOLERANCE_MS, PlayerError, PlayerEvent,
-    PlayerInitConfig, PlayerPlaybackSnapshot, ResizeMode, SubtitleAppearance, SubtitleStyle,
-    reached_position_ms,
+    AudioPassthrough, DecoderPriority, HardwareDecoder, MpvTrack, PLAYBACK_END_TOLERANCE_MS,
+    PlayerError, PlayerEvent, PlayerInitConfig, PlayerPlaybackSnapshot, ResizeMode,
+    SubtitleAppearance, SubtitleStyle, reached_position_ms,
 };
 
 use crate::mpv_ffi::{
@@ -52,6 +52,54 @@ pub struct MpvOptionsProfile {
     pub d3d11_available: bool,
     /// Extra `name=value` options applied last (overrides; e.g. `vo=null` for headless runs).
     pub extra_options: Vec<(String, String)>,
+}
+
+/// Host audio backend family that can carry a compressed bitstream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioPlatform {
+    Windows,
+    MacOs,
+    Linux,
+    Other,
+}
+
+impl AudioPlatform {
+    pub const fn current() -> Self {
+        if cfg!(target_os = "windows") {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "linux") {
+            Self::Linux
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Libmpv options that turn on compressed audio passthrough. Off (or an unsupported platform
+/// backend) yields no options, so playback keeps decoding. `audio-spdif` itself lets mpv fall
+/// back to decoding when the output or receiver refuses a bitstream; exclusive access is only
+/// requested when the user chose it.
+pub fn audio_passthrough_options_for(
+    mode: AudioPassthrough,
+    exclusive: bool,
+    platform: AudioPlatform,
+) -> Vec<(&'static str, String)> {
+    let Some(codecs) = mode.spdif_codecs() else {
+        return Vec::new();
+    };
+    let mut options = vec![("audio-spdif", codecs.to_owned())];
+    match platform {
+        AudioPlatform::Windows => options.push(("ao", "wasapi".into())),
+        AudioPlatform::MacOs => options.push(("ao", "coreaudio".into())),
+        AudioPlatform::Linux => options.push(("ao", "pipewire,pulse,alsa".into())),
+        AudioPlatform::Other => {}
+    }
+    if exclusive && matches!(platform, AudioPlatform::Windows | AudioPlatform::MacOs) {
+        options.push(("audio-exclusive", "yes".into()));
+    }
+    options
 }
 
 /// Builds the libmpv options applied before `mpv_initialize`, in order.
@@ -118,6 +166,13 @@ pub fn build_mpv_options(cfg: &PlayerInitConfig, profile: &MpvOptionsProfile) ->
         options.push(("deband", "yes".into()));
         options.push(("scale", "spline36".into()));
         options.push(("cscale", "spline36".into()));
+    }
+    for (name, value) in audio_passthrough_options_for(
+        cfg.audio_passthrough,
+        cfg.audio_exclusive,
+        AudioPlatform::current(),
+    ) {
+        options.push((name, value));
     }
     options.push(("demuxer-max-bytes", DEMUXER_MAX_BYTES.into()));
     options.push(("demuxer-max-back-bytes", DEMUXER_MAX_BACK_BYTES.into()));
@@ -762,7 +817,10 @@ impl MpvSession {
     ) -> Result<Self, PlayerError> {
         // SEC-05: never hand libmpv a network share or another protocol (the app refuses these
         // first, in `normalize_source`).
-        if !cfg.source_url.is_empty() && !is_allowed_player_source_in(&cfg.source_url, &cfg.trusted_unc_roots)
+        if !cfg.source_url.is_empty()
+            && !is_allowed_player_source_in(&cfg.source_url, &cfg.trusted_unc_roots)
+            && !(cfg.allow_generated_edl
+                && is_allowed_generated_edl(&cfg.source_url, &cfg.trusted_unc_roots))
         {
             return Err(PlayerError::Mpv {
                 operation: "mpv loadfile".into(),
@@ -823,7 +881,10 @@ impl MpvSession {
             if !cfg.source_url.is_empty() {
                 // SEC-05: `prepare` refused this source already; the Linux host calls this
                 // separately once its surface is ready, so check again before `loadfile`.
-                if !is_allowed_player_source_in(&cfg.source_url, &self.trusted_unc_roots) {
+                if !is_allowed_player_source_in(&cfg.source_url, &self.trusted_unc_roots)
+                    && !(cfg.allow_generated_edl
+                        && is_allowed_generated_edl(&cfg.source_url, &self.trusted_unc_roots))
+                {
                     return Err(PlayerError::Mpv {
                         operation: "mpv loadfile".into(),
                         code: MPV_ERROR_LOADING_FAILED,
@@ -1571,6 +1632,55 @@ mod tests {
         let names: Vec<_> = options.iter().map(|(name, _)| *name).collect();
         let unique: std::collections::HashSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "options must not repeat");
+    }
+
+    #[test]
+    fn audio_passthrough_maps_to_spdif_and_platform_output_without_forcing_exclusive() {
+        let off = audio_passthrough_options_for(AudioPassthrough::Off, true, AudioPlatform::Windows);
+        assert!(off.is_empty());
+        let windows =
+            audio_passthrough_options_for(AudioPassthrough::Auto, false, AudioPlatform::Windows);
+        assert_eq!(
+            windows,
+            [
+                ("audio-spdif", "ac3,eac3,dts,dts-hd,truehd".to_string()),
+                ("ao", "wasapi".to_string()),
+            ]
+        );
+        let macos = audio_passthrough_options_for(AudioPassthrough::Spdif, true, AudioPlatform::MacOs);
+        assert_eq!(
+            macos,
+            [
+                ("audio-spdif", "ac3,eac3,dts".to_string()),
+                ("ao", "coreaudio".to_string()),
+                ("audio-exclusive", "yes".to_string()),
+            ]
+        );
+        let linux =
+            audio_passthrough_options_for(AudioPassthrough::Auto, true, AudioPlatform::Linux);
+        assert_eq!(
+            linux,
+            [
+                ("audio-spdif", "ac3,eac3,dts,dts-hd,truehd".to_string()),
+                ("ao", "pipewire,pulse,alsa".to_string()),
+            ]
+        );
+        let mut cfg = config();
+        cfg.audio_passthrough = AudioPassthrough::Auto;
+        let options = build_mpv_options(&cfg, &MpvOptionsProfile::default());
+        assert_eq!(
+            option(&options, "audio-spdif"),
+            Some("ac3,eac3,dts,dts-hd,truehd")
+        );
+        assert_eq!(option(&options, "audio-exclusive"), None);
+        cfg.audio_exclusive = true;
+        let options = build_mpv_options(&cfg, &MpvOptionsProfile::default());
+        if cfg!(any(target_os = "windows", target_os = "macos")) {
+            assert_eq!(option(&options, "audio-exclusive"), Some("yes"));
+        }
+        let defaults = build_mpv_options(&config(), &MpvOptionsProfile::default());
+        assert_eq!(option(&defaults, "audio-spdif"), None);
+        assert_eq!(option(&defaults, "ao"), None);
     }
 
     #[test]

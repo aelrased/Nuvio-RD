@@ -274,7 +274,8 @@ impl Player {
     /// `skip-prompt`: over the video while something can be skipped. With the controls hidden it goes
     /// away after a while, and it is there again with them, above the title.
     fn skip_prompt(&self, place: &Prompts, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        const HEIGHT: f32 = 44.;
+        let s = crate::hud::Ink::of(cx).scale;
+        let height = 44. * s;
         self.skip_target()?;
         let playback = &self.output.playback;
         let intervals = self.skip_intervals();
@@ -292,8 +293,8 @@ impl Player {
             .shown(&auto_skip_key(interval), place.controls, now)?;
         let base = place.height - place.bottom;
         let lift = segments.heading.get().filter(|_| place.titled).map_or(0., |top| {
-            let wanted = (base - top + 14.).ceil().max(0.);
-            wanted.min((base - HEIGHT - 12.).max(0.))
+            let wanted = (base - top + 14. * s).ceil().max(0.);
+            wanted.min((base - height - 12. * s).max(0.))
         });
         // It is above the title at once, and takes its time down again.
         let slot = &segments.prompt.lift;
@@ -305,15 +306,15 @@ impl Player {
         let (lift, moving) = motion::glide(slot, lift, length, motion::ease_out, cx);
         let row = div()
             .map(|row| match place.floating {
-                Some(_) => row.h(px(34.)).px(px(10.)),
-                None => row.h(px(HEIGHT)).px(px(18.)),
+                Some(_) => row.h(px(34. * s)).px(px(10. * s)),
+                None => row.h(px(height)).px(px(18. * s)),
             })
             .flex()
             .items_center()
-            .gap(px(8.))
-            .text_size(px(14.))
-            .line_height(px(16.8))
-            .child(crate::hud::icon("icon-skip-next", 20.))
+            .gap(px(8. * s))
+            .text_size(px(14. * s))
+            .line_height(px(16.8 * s))
+            .child(crate::hud::icon("icon-skip-next", 20. * s))
             .child(div().min_w_0().truncate().child(label));
         let progress = shown.map(running_out);
         let prompt = div()
@@ -331,12 +332,12 @@ impl Player {
             .occlude()
             .absolute()
             .map(|prompt| match place.floating {
-                Some(widest) => prompt.left(px(10.)).top(px(10.)).max_w(px(widest)),
+                Some(widest) => prompt.left(px(10. * s)).top(px(10. * s)).max_w(px(widest)),
                 None => prompt.left(px(place.pad)).bottom(px(place.bottom + lift)),
             })
             .flex()
             .flex_col()
-            .rounded(px(CORNER))
+            .rounded(px(CORNER * s))
             .bg(rgba(0x1e1e1ed9))
             .child(row)
             .children(progress)
@@ -349,7 +350,11 @@ impl Player {
     pub(crate) fn playback_prompts(&self, place: Prompts, cx: &Context<Self>) -> Option<Div> {
         self.playback_route()?;
         let Prompts {
-            pad, bottom, width, ..
+            pad,
+            bottom,
+            width,
+            height,
+            ..
         } = place;
         let mut layer = div().absolute().inset_0();
         let mut any = false;
@@ -358,7 +363,7 @@ impl Player {
             layer = layer.child(prompt);
         }
         if place.floating.is_none()
-            && let Some(card) = self.next_episode_card(width, cx)
+            && let Some(card) = self.next_episode_card(width, height, cx)
         {
             let skip_visible = std::mem::replace(&mut any, true);
             // `min(292px, …)`, and from 768 px `clamp(380px, 30vw, 460px)`.

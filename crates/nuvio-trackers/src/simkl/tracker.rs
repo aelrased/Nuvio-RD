@@ -7,8 +7,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use indexmap::IndexMap;
-
 use super::api::{SimklApiClient, SimklHttpEngine, SimklNowFn, SimklSleepFn};
 use super::auth::SimklAuthRepository;
 use super::models::{SimklAnimeIdPreference, SimklLibraryEntry, SimklSyncSnapshot};
@@ -17,9 +15,9 @@ use super::mutations::{
 };
 use super::projections::resolve_anime_episode_for_simkl;
 use super::rewatch::{
-    QUESTION_SHOW_TIMEOUT, RewatchConsent, SESSION_READ_DELAYS_MS, StoppedPlayback,
+    QUESTION_SHOW_TIMEOUT, RewatchConsent, SESSION_READ_DELAYS_MS, SimklHistoryMark, StoppedPlayback,
     history_rewatch_was_recorded, should_ask_to_start_rewatch, should_record_rewatch_on_mark,
-    should_record_rewatch_on_stop,
+    should_record_rewatch_on_stop, simkl_history_writes,
 };
 use super::rewatch_runs::{
     active_rewatch_session_id, active_rewatch_session_id_for_removal, flat_anime_write_holds,
@@ -110,11 +108,12 @@ impl<E: SimklHttpEngine + 'static> SimklTracker<E> {
         let settings = (self.parts.settings)();
         let preference = settings.anime_id_preference;
         let account_type = self.parts.auth.account_type();
-        let mut groups: IndexMap<String, Vec<TrackingHistoryItem>> = IndexMap::new();
+        let mut resolved = Vec::with_capacity(items.len());
         for item in items {
             let catalogue = snapshot.enrich_media_reference(&item.media);
             let media = resolve_anime_episode_for_simkl(&catalogue);
-            let is_repeat = snapshot.prior_watch_for_mark(&catalogue, &media).was_watched
+            let prior = snapshot.prior_watch_for_mark(&catalogue, &media);
+            let is_repeat = prior.was_watched
                 || snapshot.mark_continues_running_rewatch(&media, preference);
             let is_rewatch = should_record_rewatch_on_mark(
                 settings.rewatch_mode,
@@ -132,26 +131,17 @@ impl<E: SimklHttpEngine + 'static> SimklTracker<E> {
                     )
                 })
                 .flatten();
-            groups
-                .entry(media.stable_key())
-                .or_default()
-                .push(TrackingHistoryItem {
+            resolved.push(SimklHistoryMark {
+                item: TrackingHistoryItem {
                     media,
                     is_rewatch,
                     rewatch_id,
                     ..item
-                });
+                },
+                was_watched: prior.was_watched,
+            });
         }
-        // One show entry carries one answer: a group with a first watch travels as first watches.
-        for group in groups.values_mut() {
-            if !group.iter().all(|item| item.is_rewatch) {
-                for item in group {
-                    item.is_rewatch = false;
-                    item.rewatch_id = None;
-                }
-            }
-        }
-        let writes: Vec<TrackingHistoryItem> = groups.into_values().flatten().collect();
+        let writes = simkl_history_writes(resolved);
         let receipt = self
             .service()
             .add_to_history(&writes)

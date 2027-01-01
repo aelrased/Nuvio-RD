@@ -108,6 +108,90 @@ impl HardwareDecoder {
     }
 }
 
+/// How libmpv sends compressed audio to a receiver (`audio-spdif`).
+///
+/// The default is decoded audio. `Auto` offers every codec the receiver might accept over HDMI
+/// (AC-3, E-AC-3, DTS, DTS-HD, TrueHD/Atmos) and libmpv falls back to decoding when the audio
+/// output or receiver rejects the bitstream. `Spdif` limits the list to formats optical/coaxial
+/// S/PDIF can carry (AC-3, E-AC-3, DTS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioPassthrough {
+    #[default]
+    Off,
+    Auto,
+    Spdif,
+}
+
+impl AudioPassthrough {
+    /// The value stored under `audio_passthrough` and synced in the profile blob.
+    pub const fn storage_name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::Spdif => "spdif",
+        }
+    }
+
+    pub fn from_storage_name(value: &str) -> Option<Self> {
+        match value.trim() {
+            "off" | "Off" => Some(Self::Off),
+            "auto" | "Auto" => Some(Self::Auto),
+            "spdif" | "Spdif" | "SPDIF" => Some(Self::Spdif),
+            _ => None,
+        }
+    }
+
+    /// The `audio-spdif` codec list, or `None` when passthrough is off.
+    pub const fn spdif_codecs(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Auto => Some("ac3,eac3,dts,dts-hd,truehd"),
+            Self::Spdif => Some("ac3,eac3,dts"),
+        }
+    }
+}
+
+/// When the player tries to pace video to the display's refresh rate (`video-sync=display-resample`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DisplayRefreshMatch {
+    #[default]
+    Off,
+    /// Only while the player window is fullscreen.
+    Fullscreen,
+    /// Both fullscreen and windowed playback.
+    Always,
+}
+
+impl DisplayRefreshMatch {
+    pub const fn storage_name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fullscreen => "fullscreen",
+            Self::Always => "always",
+        }
+    }
+
+    pub fn from_storage_name(value: &str) -> Option<Self> {
+        match value.trim() {
+            "off" | "Off" => Some(Self::Off),
+            "fullscreen" | "Fullscreen" => Some(Self::Fullscreen),
+            "always" | "Always" => Some(Self::Always),
+            _ => None,
+        }
+    }
+
+    /// Whether matching should be active for the window state.
+    pub const fn active(self, fullscreen: bool) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Fullscreen => fullscreen,
+            Self::Always => true,
+        }
+    }
+}
+
 /// Video resize mode. Numeric values match `setResizeMode` in the native bridge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -344,6 +428,17 @@ pub struct PlayerInitConfig {
     pub motion_smoothing: crate::picture::Motion,
     /// Picture fine-tuning: Anime4K mode, effects and colours.
     pub picture: crate::picture::Picture,
+    /// Compressed audio passthrough to a receiver; decoded audio by default.
+    pub audio_passthrough: AudioPassthrough,
+    /// Take exclusive control of the audio device (only honoured with passthrough on).
+    pub audio_exclusive: bool,
+    /// Pace video to the display refresh rate when it matches the source cadence.
+    pub display_refresh_match: DisplayRefreshMatch,
+    /// Opt-in: when the display does not fit the source, ask the OS to switch refresh rate.
+    pub switch_display_refresh: bool,
+    /// The source URL is an internally generated Blu-ray EDL (`edl://%seconds%path;…`), accepted
+    /// only when every segment passes [`crate::media_source::is_allowed_generated_edl`].
+    pub allow_generated_edl: bool,
     /// UNC roots whose files the player may open besides the SEC-05 allow-list: the app's data
     /// directory when folder redirection put it on a file server (fix review RSEC-01,
     /// [`crate::media_source::is_allowed_player_source_in`]).
@@ -368,6 +463,11 @@ impl Default for PlayerInitConfig {
             video_enhancement: crate::picture::Enhancement::Off,
             motion_smoothing: crate::picture::Motion::Off,
             picture: crate::picture::Picture::default(),
+            audio_passthrough: AudioPassthrough::Off,
+            audio_exclusive: false,
+            display_refresh_match: DisplayRefreshMatch::Off,
+            switch_display_refresh: false,
+            allow_generated_edl: false,
             trusted_unc_roots: Vec::new(),
         }
     }

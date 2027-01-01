@@ -423,7 +423,7 @@ impl Player {
             (true, _) => 20.,
             (_, true) => 32.,
             _ => 24.,
-        };
+        } * ink.scale;
         let content = match drawer {
             Drawer::Episodes(episodes) => self.episodes_panel(episodes, meta, cx),
             Drawer::Sources(sources) => self.sources_panel(sources, meta, cx),
@@ -438,7 +438,7 @@ impl Player {
             .flex()
             .flex_col()
             .px(px(pad))
-            .py(px(if height <= 680. { 18. } else { pad }))
+            .py(px(if height <= 680. { 18. * ink.scale } else { pad }))
             .when(!narrow, |panel| panel.rounded_l(px(16.)))
             .bg(rgb(ink.elevated))
             .shadow(vec![gpui::BoxShadow {

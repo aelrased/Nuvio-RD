@@ -33,6 +33,9 @@ pub fn format_track_title(
     if track_type != "sub" && codec_name.is_empty() {
         codec_name = codec_display_name(decoder_description);
     }
+    if track_type == "audio" {
+        codec_name = audio_profile_name(codec_name, title, decoder_description);
+    }
     let channel_name = if track_type == "audio" {
         channel_layout_name(channels, channel_count)
     } else {
@@ -88,6 +91,12 @@ pub fn codec_display_name(value: &str) -> String {
         "TrueHD"
     } else if has("ac3") || has("ac-3") {
         "AC-3"
+    } else if has("dts:x") || has("dtsx") || has("dts-x") || has("dts x") {
+        "DTS:X"
+    } else if has("dts-hd ma") || has("dtshd ma") || has("master audio")
+        || (has("dts-hd") || has("dtshd") || has("dts hd")) && has(" ma")
+    {
+        "DTS-HD MA"
     } else if has("dts-hd") || has("dtshd") || has("dts hd") {
         "DTS-HD"
     } else if has("dts") || codec == "dca" {
@@ -132,6 +141,29 @@ fn contains_case_insensitive(haystack: &str, needle: &str) -> bool {
     haystack.to_lowercase().contains(&needle.to_lowercase())
 }
 
+/// Refines the base codec with the profile FFmpeg/libmpv put in the stream title or decoder
+/// description (DTS-HD is often reported as plain `dts`, TrueHD Atmos as plain `truehd`).
+fn audio_profile_name(codec_name: String, title: &str, decoder: &str) -> String {
+    let text = format!("{title} {decoder}").to_lowercase();
+    let has = |needle: &str| text.contains(needle);
+    match codec_name.as_str() {
+        "DTS" | "DTS-HD" if has("dts:x") || has("dtsx") || has("dts-x") || has("dts x") => {
+            "DTS:X".into()
+        }
+        "DTS" | "DTS-HD"
+            if has("dts-hd ma")
+                || has("dtshd ma")
+                || has("master audio")
+                || has("dts-hd master") =>
+        {
+            "DTS-HD MA".into()
+        }
+        "DTS" if has("dts-hd") || has("dtshd") || has("dts hd") => "DTS-HD".into(),
+        "TrueHD" if has("atmos") || has("joc") => "TrueHD Atmos".into(),
+        _ => codec_name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +185,35 @@ mod tests {
         assert_eq!(
             format_track_title("audio", 0, "English TrueHD 7.1", "", "truehd", "", "7.1", 8),
             "English TrueHD 7.1"
+        );
+    }
+
+    #[test]
+    fn hd_audio_profiles_are_named_in_track_labels() {
+        assert_eq!(
+            format_track_title(
+                "audio",
+                0,
+                "English",
+                "",
+                "dts",
+                "DTS-HD MA (DTS-HD Master Audio)",
+                "7.1",
+                8
+            ),
+            "English (7.1, DTS-HD MA)"
+        );
+        assert_eq!(
+            format_track_title("audio", 0, "", "", "dca", "DTS:X", "7.1", 8),
+            "Track 1 (7.1, DTS:X)"
+        );
+        assert_eq!(
+            format_track_title("audio", 0, "", "", "truehd", "Dolby TrueHD + Dolby Atmos", "7.1", 8),
+            "Track 1 (7.1, TrueHD Atmos)"
+        );
+        assert_eq!(
+            format_track_title("audio", 0, "English Atmos", "", "truehd", "", "7.1", 8),
+            "English Atmos (7.1, TrueHD Atmos)"
         );
     }
 
@@ -200,7 +261,9 @@ mod tests {
     fn codec_names() {
         for (input, expected) in [
             ("ac3", "AC-3"),
-            ("dts-hd ma", "DTS-HD"),
+            ("dts-hd ma", "DTS-HD MA"),
+            ("dts-hd", "DTS-HD"),
+            ("dts:x", "DTS:X"),
             ("dca", "DTS"),
             ("hdmv_pgs_subtitle", "PGS"),
             ("webvtt", "VTT"),

@@ -2,7 +2,7 @@
 //! control may be written here; desktop preferences owned by another feature stay untouched.
 use super::{Catalog, Data, Result, err};
 use nuvio_core::{
-    DecoderPriority, HardwareDecoder,
+    AudioPassthrough, DecoderPriority, DisplayRefreshMatch, HardwareDecoder,
     home_catalog::HomeCatalogSettings,
 };
 use nuvio_player::{
@@ -49,6 +49,10 @@ impl PlaybackPreferences {
         config.video_enhancement = self.video_enhancement;
         config.motion_smoothing = self.motion_smoothing;
         config.picture = self.picture;
+        config.audio_passthrough = self.audio_passthrough;
+        config.audio_exclusive = self.audio_exclusive;
+        config.display_refresh_match = self.display_refresh_match;
+        config.switch_display_refresh = self.switch_display_refresh;
     }
 }
 
@@ -64,6 +68,10 @@ pub struct PlaybackPreferences {
     pub video_enhancement: nuvio_core::picture::Enhancement,
     pub motion_smoothing: nuvio_core::picture::Motion,
     pub picture: nuvio_core::picture::Picture,
+    pub audio_passthrough: AudioPassthrough,
+    pub audio_exclusive: bool,
+    pub display_refresh_match: DisplayRefreshMatch,
+    pub switch_display_refresh: bool,
     pub resize_mode: nuvio_core::ResizeMode,
     pub primary_audio: String,
     pub secondary_audio: Option<String>,
@@ -158,6 +166,10 @@ pub(crate) const RTX_HDR: &str = "nvidia_rtx_hdr_enabled";
 pub(crate) const VIDEO_ENHANCEMENT: &str = "video_enhancement";
 pub(crate) const MOTION_SMOOTHING: &str = "motion_smoothing";
 pub(crate) const VIDEO_PICTURE: &str = "video_picture";
+pub(crate) const AUDIO_PASSTHROUGH: &str = "audio_passthrough";
+pub(crate) const AUDIO_EXCLUSIVE: &str = "audio_exclusive";
+pub(crate) const DISPLAY_REFRESH_MATCH: &str = "display_refresh_match";
+pub(crate) const SWITCH_DISPLAY_REFRESH: &str = "switch_display_refresh";
 pub(crate) const CHAPTERS: &str = "android_exo_chapters_enabled";
 pub(crate) const STILL_WATCHING: &str = "still_watching_enabled";
 pub(crate) const STILL_WATCHING_THRESHOLD: &str = "still_watching_episode_threshold";
@@ -361,6 +373,18 @@ impl Data {
                 .and_then(|raw| serde_json::from_str::<nuvio_core::picture::Picture>(&raw).ok())
                 .unwrap_or_default()
                 .sanitized(),
+            audio_passthrough: self
+                .preference(AUDIO_PASSTHROUGH)?
+                .as_deref()
+                .and_then(AudioPassthrough::from_storage_name)
+                .unwrap_or_default(),
+            audio_exclusive: flag(AUDIO_EXCLUSIVE, false)?,
+            display_refresh_match: self
+                .preference(DISPLAY_REFRESH_MATCH)?
+                .as_deref()
+                .and_then(DisplayRefreshMatch::from_storage_name)
+                .unwrap_or_default(),
+            switch_display_refresh: flag(SWITCH_DISPLAY_REFRESH, false)?,
             resize_mode: self
                 .preference("resize_mode")?
                 .as_deref()
@@ -542,11 +566,19 @@ mod tests {
         a.set(DECODER, DecoderPriority::Software.as_i32());
         a.set(HARDWARE_DECODER, HardwareDecoder::Nvidia.as_i32());
         a.set(AUDIO, "eng");
+        a.set(AUDIO_PASSTHROUGH, "spdif");
+        a.set(AUDIO_EXCLUSIVE, true);
+        a.set(DISPLAY_REFRESH_MATCH, "always");
+        a.set(SWITCH_DISPLAY_REFRESH, true);
         a.set(UP_NEXT_PERCENT, 200.);
         let after = a.native_playback_settings().unwrap();
         assert_eq!(after.primary_audio, "en");
         assert_eq!(after.decoder_priority, DecoderPriority::Software);
         assert_eq!(after.hardware_decoder, HardwareDecoder::Nvidia);
+        assert_eq!(after.audio_passthrough, AudioPassthrough::Spdif);
+        assert!(after.audio_exclusive);
+        assert_eq!(after.display_refresh_match, DisplayRefreshMatch::Always);
+        assert!(after.switch_display_refresh);
         assert!(after.threshold.threshold_percent < 200.);
         a.set(UP_NEXT_PERCENT, f32::NAN);
         let after = a.native_playback_settings().unwrap();
@@ -564,6 +596,22 @@ mod tests {
         assert_eq!(
             b.native_playback_settings().unwrap().hardware_decoder,
             HardwareDecoder::Auto
+        );
+        assert_eq!(
+            b.native_playback_settings().unwrap().audio_passthrough,
+            AudioPassthrough::Off
+        );
+        assert!(!b.native_playback_settings().unwrap().audio_exclusive);
+        assert_eq!(
+            b.native_playback_settings().unwrap().display_refresh_match,
+            DisplayRefreshMatch::Off
+        );
+        assert!(!b.native_playback_settings().unwrap().switch_display_refresh);
+        // An unknown stored value falls back to decoded audio rather than failing playback.
+        b.set(AUDIO_PASSTHROUGH, "bogus");
+        assert_eq!(
+            b.native_playback_settings().unwrap().audio_passthrough,
+            AudioPassthrough::Off
         );
     }
     #[test]

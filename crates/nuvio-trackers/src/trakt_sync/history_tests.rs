@@ -227,6 +227,47 @@ async fn a_season_is_one_request_and_a_series_mark_is_never_sent() {
     );
 }
 
+#[tokio::test]
+async fn a_whole_show_mark_sends_only_the_missing_episodes() {
+    let snapshot = synced_snapshot(Vec::new(), vec![second_show()]);
+    let run = Run::new(&snapshot, Host::default(), 201, r#"{"added":{"episodes":1}}"#).await;
+    run.service()
+        .add_to_history(&[episode_item(1, 7), episode_item(2, 1)])
+        .await;
+    assert_eq!(
+        run.http.log(),
+        [concat!(
+            r#"POST /sync/history {"shows":[{"title":"Second Show","ids":{"imdb":"tt1000002"},"#,
+            r#""seasons":[{"number":2,"episodes":[{"number":1,"watched_at":"2026-12-08T20:00:00Z"}]}]}]}"#
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_whole_show_mark_keeps_a_watched_episode_with_a_paused_playback() {
+    let show = second_show();
+    let snapshot = TraktSyncSnapshot {
+        playback: vec![episode_playback(
+            22,
+            &show,
+            1,
+            7,
+            40.0,
+            "2026-12-02T00:00:00Z",
+        )]
+        .into(),
+        ..synced_snapshot(Vec::new(), vec![show])
+    };
+    let run = Run::new(&snapshot, Host::default(), 201, r#"{"added":{"episodes":2}}"#).await;
+    run.service()
+        .add_to_history(&[episode_item(1, 7), episode_item(2, 1)])
+        .await;
+    let log = run.http.log().join("\n");
+    assert!(log.contains(r#""number":1,"episodes":[{"number":7"#), "{log}");
+    assert!(log.contains(r#"{"number":1,"watched_at"#), "{log}");
+    assert!(log.contains(r#""number":2,"episodes":[{"number":1"#), "{log}");
+}
+
 fn paused(playback: Vec<TraktSyncPlayback>) -> TraktSyncSnapshot {
     TraktSyncSnapshot {
         playback: playback.into(),

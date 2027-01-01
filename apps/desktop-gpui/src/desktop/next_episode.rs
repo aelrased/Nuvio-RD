@@ -210,7 +210,11 @@ impl Player {
     }
     /// Far enough to the right the card goes, with what it was about to do. Otherwise it is back.
     pub(crate) fn drop_next_card(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
-        let pad = crate::hud::metrics(window.viewport_size().width.into()).pad;
+        let pad = crate::hud::metrics(
+            window.viewport_size().width.into(),
+            window.viewport_size().height.into(),
+        )
+        .pad;
         let Some(drag) = self.drag().filter(|drag| drag.moved) else {
             return;
         };
@@ -555,7 +559,12 @@ impl Player {
     }
 
     /// The card at the end of an episode, or with the "still watching" question.
-    pub(super) fn next_episode_card(&self, width: f32, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn next_episode_card(
+        &self,
+        width: f32,
+        height: f32,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let a = self.desktop.as_ref()?;
         let state = &a.playback_navigation.next;
         if !(state.visible || state.run.is_some() || state.question.is_some()) {
@@ -597,13 +606,14 @@ impl Player {
         };
         let title: SharedString = super::player_overlays::episode_title(next, cx).into();
         // `controls.css` changes every measure at 768 px and grows some with the width.
+        let s = crate::presentation::player_scale(width, height);
         let wide = width >= 768.;
-        let scale = |low: f32, share: f32, high: f32| (width * share).clamp(low, high);
+        let scale = |low: f32, share: f32, high: f32| (width * share).clamp(low, high) * s;
         let (thumb_w, thumb_h, thumb_r) = if wide {
             let w = scale(108., 0.08, 132.);
-            (w, w * 9. / 16., 11.)
+            (w, w * 9. / 16., 11. * s)
         } else {
-            (78., 44., 9.)
+            (78. * s, 44. * s, 9. * s)
         };
         let (small, large, action) = if wide {
             (
@@ -612,9 +622,9 @@ impl Player {
                 scale(13., 0.009, 15.),
             )
         } else {
-            (10., 12., 11.)
+            (10. * s, 12. * s, 11. * s)
         };
-        let gap = if wide { scale(11., 0.008, 14.) } else { 8. };
+        let gap = if wide { scale(11., 0.008, 14.) } else { 8. * s };
         let hidden = !a.details.watched_episodes.contains(&next.id)
             && a.data
                 .as_ref()
@@ -667,16 +677,16 @@ impl Player {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(if wide { 4. } else { 3. }))
-                .ml(px(if wide { 8. } else { 4. }))
-                .px(px(if wide { 11. } else { 8. }))
-                .py(px(if wide { 7. } else { 5. }))
+                .gap(px(if wide { 4. } else { 3. } * s))
+                .ml(px(if wide { 8. } else { 4. } * s))
+                .px(px(if wide { 11. } else { 8. } * s))
+                .py(px(if wide { 7. } else { 5. } * s))
                 .rounded_full()
                 .border_1()
                 .border_color(rgba(0xffffff33))
                 .text_size(px(action))
                 .line_height(px(action * 1.2))
-                .child(crate::hud::icon(glyph, if wide { 17. } else { 13. }))
+                .child(crate::hud::icon(glyph, (if wide { 17. } else { 13. }) * s))
                 .child(label)
         };
         let play = if aired {
@@ -690,8 +700,8 @@ impl Player {
                 .occlude()
                 .flex()
                 .items_center()
-                .p(px(if wide { gap } else { 8. }))
-                .rounded(px(if wide { 18. } else { 16. }))
+                .p(px(if wide { gap } else { 8. * s }))
+                .rounded(px(if wide { 18. } else { 16. } * s))
                 .border_1()
                 .border_color(rgba(0xffffff1f))
                 .bg(rgba(0x191919e3))

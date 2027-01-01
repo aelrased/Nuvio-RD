@@ -177,6 +177,13 @@ impl TraktSyncShow {
             .iter()
             .filter(|episode| episode.season > 0 && episode.number > 0 && self.counts_since_reset(episode))
     }
+
+    /// `hasWatched(season, number)`: watched and not before the show's last reset.
+    pub fn has_watched(&self, season: i32, number: i32) -> bool {
+        self.episodes.iter().any(|episode| {
+            episode.season == season && episode.number == number && self.counts_since_reset(episode)
+        })
+    }
 }
 
 /// `TraktSyncPlaybackEpisode`.

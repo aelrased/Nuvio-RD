@@ -17,8 +17,9 @@ enum Failure {
     Unanswered,
 }
 
-/// A page stays this long for the details of the title that was chosen on it.
-const PATIENCE: Duration = Duration::from_millis(150);
+/// A page stays this long for the details of the title that was chosen on it. The addons are
+/// asked together, so a normal answer swaps the page in without flashing the waiting screen.
+const PATIENCE: Duration = Duration::from_millis(400);
 
 /// A title whose details are on their way (`DetailsView`'s loading and error states).
 #[derive(Clone)]

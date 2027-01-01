@@ -142,6 +142,8 @@ pub(in crate::desktop) struct Folder {
     merged: Vec<MetaPreview>,
     scroll: ScrollHandle,
     grid: Rc<Rows>,
+    /// Only the rows near the window are drawn, like Home.
+    near_rows: super::super::near::Rows,
     shelves: Rc<HomeScroll>,
     run: u64,
 }
@@ -206,6 +208,7 @@ impl Folder {
             merged: Vec::new(),
             scroll: ScrollHandle::new(),
             grid: Default::default(),
+            near_rows: Default::default(),
             shelves: Default::default(),
             run: next_run(),
         }
@@ -453,6 +456,7 @@ impl Player {
             merged: Vec::new(),
             scroll: ScrollHandle::new(),
             grid: Default::default(),
+            near_rows: Default::default(),
             shelves: Default::default(),
             run: next_run(),
         };
@@ -597,17 +601,23 @@ fn grid(folder: &Folder, shown: &Shown<'_>, width: f32, pad: f32, a: &Desktop, c
         .children(footer)
 }
 
-/// `RowsContent`: a row for each source that has titles.
+/// `RowsContent`: a row for each source that has titles. Only rows near the window are drawn, so
+/// a folder with many sources scrolls as cheaply as Home.
 fn rows(folder: &Folder, width: f32, pad: f32, a: &Desktop, cx: &Context<Player>) -> Div {
+    const ROW_GAP: f32 = 16.;
     let room = Room {
         width,
         pad,
         scrolls: &folder.shelves,
         page: &folder.scroll,
     };
-    let filled = folder.tabs.iter().enumerate();
-    let filled = filled.filter(|(_, tab)| !tab.items.is_empty());
-    let rows = filled.map(|(n, tab)| {
+    let look = poster_shelf::measures(a);
+    let mut walk = folder.near_rows.walk(&folder.scroll, None, look, ROW_GAP);
+    let mut rows = Vec::new();
+    for (n, tab) in folder.tabs.iter().enumerate() {
+        if tab.items.is_empty() {
+            continue;
+        }
         let leads_on = poster_shelf::leads_on(tab.items.len(), tab.next.is_some(), room, a);
         let all =
             leads_on.then_some(move |v: &mut Player, cx: &mut Context<Player>| v.open_folder_row(n, cx));
@@ -621,9 +631,18 @@ fn rows(folder: &Folder, width: f32, pad: f32, a: &Desktop, cx: &Context<Player>
             items: &tab.items,
             list: None,
         };
-        poster_shelf::listed(shelf, tab.label.clone(), all, room, a, cx)
-    });
-    div().flex().flex_col().gap(px(16.)).pb(px(18.)).children(rows)
+        if let Some(row) = walk.row((n, 0), || {
+            Some(poster_shelf::listed(shelf, tab.label.clone(), all, room, a, cx))
+        }) {
+            rows.push(row);
+        }
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(ROW_GAP))
+        .pb(px(18.))
+        .children(rows)
 }
 
 pub(super) fn view(folder: &Folder, a: &Desktop, width: f32, cx: &Context<Player>) -> Div {
